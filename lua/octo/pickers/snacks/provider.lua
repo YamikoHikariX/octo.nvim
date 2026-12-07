@@ -989,7 +989,7 @@ function M.review_commits(current_review, callback)
 
               if item.is_full_pr then
                 -- Special formatting for the "entire PR" entry
-                ret[#ret + 1] = { "󰊢 ", "SnacksPickerSpecial" }
+                ret[#ret + 1] = { cfg.review_full_pr_icon, "SnacksPickerSpecial" }
                 ret[#ret + 1] = { item.commit.message, "SnacksPickerSpecial" }
               else
                 -- SHA (short)
@@ -1092,7 +1092,7 @@ function M.search(opts)
   for _, val in ipairs(opts.prompt) do
     local output = gh.api.graphql {
       query = queries.search,
-      fields = { prompt = val, type = opts.type },
+      fields = { prompt = val, type = utils.get_search_type(val, opts.type) },
       jq = ".data.search.nodes",
       opts = { mode = "sync" },
     }

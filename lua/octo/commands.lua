@@ -4,7 +4,6 @@ local context = require "octo.context"
 local navigation = require "octo.navigation"
 local gh = require "octo.gh"
 local headers = require "octo.gh.headers"
-local graphql = require "octo.gh.graphql"
 local queries = require "octo.gh.queries"
 local mutations = require "octo.gh.mutations"
 local picker = require "octo.picker"
@@ -58,6 +57,24 @@ local function get_hostname_from_buffer()
     end
   end
   return nil
+end
+
+--- User commands split their arguments on whitespace, so an argument that
+--- contains spaces, e.g. a label name, arrives as one argument per word.
+--- Join those words back into a single value and drop an optional pair of
+--- surrounding quotes.
+--- Returns nil when nothing was passed so callers keep using their default
+--- picker or prompt.
+---@param ... string
+---@return string|nil
+local function join_args(...)
+  local args = table.pack(...)
+  local text = table.concat(args, " ", 1, args.n)
+  text = text:match '^"(.*)"$' or text:match "^'(.*)'$" or text
+  if utils.is_blank(text) then
+    return nil
+  end
+  return text
 end
 
 local function merge_tables(t1, t2)
@@ -131,6 +148,17 @@ function M.setup()
 
   -- supported commands
   M.commands = {
+    stack = {
+      create = function()
+        require("octo.stack").create()
+      end,
+      sync = function(...)
+        require("octo.stack").sync(...)
+      end,
+      checkout = function(number)
+        require("octo.stack").checkout(number)
+      end,
+    },
     workflow = {
       edit = function()
         local workflow = require "octo.workflow_runs"
@@ -167,6 +195,9 @@ function M.setup()
     end,
     search = function(...)
       M.search(...)
+    end,
+    search_type = function()
+      M.search_type()
     end,
     limits = function()
       require("octo.ratelimit").show_rate_limits()
@@ -906,16 +937,18 @@ function M.setup()
       end,
     },
     label = {
-      create = function(label)
-        M.create_label(label)
+      create = function(...)
+        M.create_label(join_args(...))
       end,
-      add = function(label)
-        M.add_label(label)
+      add = function(...)
+        M.add_label(join_args(...))
       end,
-      remove = function(label)
-        M.remove_label(label)
+      remove = function(...)
+        M.remove_label(join_args(...))
       end,
-      edit = function(label)
+      edit = function(...)
+        local label = join_args(...)
+
         --- Get the description of a label
         --- @param search string
         --- @return table label_info
@@ -1001,7 +1034,9 @@ function M.setup()
           cb(label)
         end
       end,
-      delete = function(label)
+      delete = function(...)
+        local label = join_args(...)
+
         local function delete_labels(labels)
           for _, label in ipairs(labels) do
             if vim.fn.confirm("Delete label: " .. label.name .. "?", "&Yes\n&No", 2) == 1 then
@@ -1444,13 +1479,13 @@ function M.delete_comment()
 
   local query, threadId
   if comment.kind == "IssueComment" then
-    query = graphql("delete_issue_comment_mutation", comment.id)
+    query = mutations.delete_issue_comment
   elseif comment.kind == "PullRequestReviewComment" then
-    query = graphql("delete_pull_request_review_comment_mutation", comment.id)
+    query = mutations.delete_pull_request_review_comment
     local _thread = buffer:get_thread_at_cursor()
     threadId = _thread.threadId
   elseif comment.kind == "DiscussionComment" then
-    query = graphql("delete_discussion_comment_mutation", comment.id)
+    query = mutations.delete_discussion_comment
   elseif comment.kind == "PullRequestReview" then
     -- Review top level comments cannot be deleted here
     return
@@ -1459,7 +1494,8 @@ function M.delete_comment()
   local choice = vim.fn.confirm("Delete comment?", "&Yes\n&No\n&Cancel", 2)
   if choice == 1 then
     gh.api.graphql {
-      f = { query = query },
+      query = query,
+      F = { input = { id = comment.id } },
       opts = {
         cb = gh.create_callback {
           success = function(output)
@@ -1642,9 +1678,9 @@ function M.resolve_thread()
   end
   local thread_id = _thread.threadId
   local thread_line = _thread.bufferStartLine
-  local query = graphql("resolve_review_thread_mutation", thread_id)
   gh.api.graphql {
-    f = { query = query },
+    query = mutations.resolve_review_thread,
+    F = { input = { threadId = thread_id } },
     opts = {
       cb = gh.create_callback {
         success = function(output)
@@ -1672,9 +1708,9 @@ function M.unresolve_thread()
   end
   local thread_id = _thread.threadId
   local thread_line = _thread.bufferStartLine
-  local query = graphql("unresolve_review_thread_mutation", thread_id)
   gh.api.graphql {
-    f = { query = query },
+    query = mutations.unresolve_review_thread,
+    F = { input = { threadId = thread_id } },
     opts = {
       cb = gh.create_callback {
         success = function(output)
@@ -2178,6 +2214,12 @@ function M.pr_checks(buffer)
       enter = true,
     }
 
+    local function set_mapping(lhs, opts)
+      if not utils.is_blank(lhs) then
+        vim.api.nvim_buf_set_keymap(wbufnr, "n", lhs, "", opts)
+      end
+    end
+
     vim.api.nvim_buf_set_keymap(wbufnr, "n", "<CR>", "", {
       noremap = true,
       silent = true,
@@ -2187,9 +2229,11 @@ function M.pr_checks(buffer)
         local run_id = string.match(url, "runs/(%d+)")
 
         if not run_id then
-          utils.error(
-            "Cannot find workflow run id. Consider opening in the browser with " .. mappings.open_in_browser.lhs
-          )
+          local message = "Cannot find workflow run id"
+          if not utils.is_blank(mappings.open_in_browser.lhs) then
+            message = message .. ". Consider opening in the browser with " .. mappings.open_in_browser.lhs
+          end
+          utils.error(message)
           return
         end
 
@@ -2198,7 +2242,7 @@ function M.pr_checks(buffer)
       end,
     })
 
-    vim.api.nvim_buf_set_keymap(wbufnr, "n", mappings.open_in_browser.lhs, "", {
+    set_mapping(mappings.open_in_browser.lhs, {
       noremap = true,
       silent = true,
       callback = function()
@@ -2208,7 +2252,7 @@ function M.pr_checks(buffer)
       end,
     })
 
-    vim.api.nvim_buf_set_keymap(wbufnr, "n", mappings.copy_url.lhs, "", {
+    set_mapping(mappings.copy_url.lhs, {
       noremap = true,
       silent = true,
       callback = function()
@@ -2222,7 +2266,7 @@ function M.pr_checks(buffer)
       end,
     })
 
-    vim.api.nvim_buf_set_keymap(wbufnr, "n", mappings.rerun.lhs, "", {
+    set_mapping(mappings.rerun.lhs, {
       noremap = true,
       silent = true,
       callback = function()
@@ -2312,7 +2356,11 @@ function M.merge_pr_stack(...)
   -- everything at or below this PR's position merges, bottom-up
   local to_merge = {} ---@type { position: integer, number: integer }[]
   for _, entry in ipairs(stack_entry.stack.entries.nodes) do
-    if entry.position <= stack_entry.position and not utils.is_blank(entry.pullRequest) then
+    if
+      entry.position <= stack_entry.position
+      and not utils.is_blank(entry.pullRequest)
+      and entry.pullRequest.state == "OPEN"
+    then
       table.insert(to_merge, { position = entry.position, number = entry.pullRequest.number })
     end
   end
@@ -2558,9 +2606,9 @@ function M.reaction_action(reaction)
   end
 
   -- add/delete reaction
-  local query = graphql(action .. "_reaction_mutation", id, reaction)
   gh.api.graphql {
-    f = { query = query },
+    query = action == "add" and mutations.add_reaction or mutations.remove_reaction,
+    F = { input = { subjectId = id, content = reaction } },
     opts = {
       cb = gh.create_callback {
         success = function(output)
@@ -2603,22 +2651,23 @@ function M.set_project_v2_card()
   picker.project_columns_v2(function(project_id, field_id, value)
     local node = buffer:isIssue() and buffer:issue() or buffer:pullRequest()
     -- add new card
-    local add_query = graphql("add_project_v2_item_mutation", node.id, project_id)
     gh.api.graphql {
-      f = { query = add_query },
+      query = mutations.add_project_v2_item,
+      F = { input = { contentId = node.id, projectId = project_id } },
       opts = {
         cb = gh.create_callback {
           success = function(add_output)
             local resp = vim.json.decode(add_output)
-            local update_query = graphql(
-              "update_project_v2_item_mutation",
-              project_id,
-              resp.data.addProjectV2ItemById.item.id,
-              field_id,
-              value
-            )
             gh.api.graphql {
-              f = { query = update_query },
+              query = mutations.update_project_v2_item,
+              F = {
+                input = {
+                  projectId = project_id,
+                  itemId = resp.data.addProjectV2ItemById.item.id,
+                  fieldId = field_id,
+                  value = { singleSelectOptionId = value },
+                },
+              },
               opts = {
                 cb = gh.create_callback {
                   success = function()
@@ -2650,9 +2699,9 @@ function M.remove_project_v2_card()
   picker.project_cards_v2(function(project_id, item_id)
     local node = buffer:isIssue() and buffer:issue() or buffer:pullRequest()
     -- delete card
-    local query = graphql("delete_project_v2_item_mutation", project_id, item_id)
     gh.api.graphql {
-      f = { query = query },
+      query = mutations.delete_project_v2_item,
+      F = { input = { projectId = project_id, itemId = item_id } },
       opts = {
         cb = gh.create_callback {
           success = function()
@@ -2709,9 +2758,9 @@ function M.create_label(label)
     color = string.gsub(color, "#", "")
   end
 
-  local query = graphql("create_label_mutation", repo_id, name, description, color)
   gh.api.graphql {
-    query = query,
+    query = mutations.create_label,
+    F = { input = { repositoryId = repo_id, name = name, description = description, color = color } },
     jq = ".data.createLabel.label.name",
     opts = {
       cb = gh.create_callback {
@@ -2721,22 +2770,6 @@ function M.create_label(label)
       },
     },
   }
-end
-
-local function format(str)
-  return string.format('"%s"', str)
-end
-
-local function create_list(values, fmt)
-  if type(values) == "string" then
-    return fmt(values)
-  end
-
-  local formatted_values = {}
-  for _, value in ipairs(values) do
-    table.insert(formatted_values, fmt(value))
-  end
-  return "[" .. table.concat(formatted_values, ", ") .. "]"
 end
 
 local function label_action(opts)
@@ -2769,9 +2802,9 @@ local function label_action(opts)
       end)
     end
 
-    local query = graphql(opts.query_name, iid, create_list(label_ids, format))
     gh.api.graphql {
-      query = query,
+      query = opts.mutation,
+      F = { input = { labelableId = iid, labelIds = label_ids } },
       opts = {
         cb = gh.create_callback {
           success = refresh_details,
@@ -2797,7 +2830,7 @@ end
 
 function M.add_label(label)
   return label_action {
-    query_name = "add_labels_mutation",
+    mutation = mutations.add_labels,
     label = label,
     labels = picker.labels,
   }
@@ -2805,7 +2838,7 @@ end
 
 function M.remove_label(label)
   return label_action {
-    query_name = "remove_labels_mutation",
+    mutation = mutations.remove_labels,
     label = label,
     labels = picker.assigned_labels,
   }
@@ -2898,9 +2931,9 @@ function M.remove_assignee(login)
   end
 
   local function cb(user_id)
-    local query = graphql("remove_assignees_mutation", iid, user_id)
     gh.api.graphql {
-      f = { query = query },
+      query = mutations.remove_assignees,
+      F = { input = { assignableId = iid, assigneeIds = { user_id } } },
       opts = {
         cb = gh.create_callback {
           success = function()
@@ -3028,6 +3061,39 @@ function M.actions()
   end
 
   picker.actions(flattened_actions)
+end
+
+--- Prompt to pick the search type and apply it for the session.
+function M.search_type()
+  local descriptions = {
+    { "auto", "legacy ISSUE type, upgraded to advanced syntax when needed" },
+    { "ISSUE", "legacy lexical search" },
+    { "ISSUE_ADVANCED", "always allow parentheses and AND/OR/NOT" },
+    { "ISSUE_HYBRID", "lexical + semantic search (github.com only, needs is:issue)" },
+    { "ISSUE_SEMANTIC", "natural language search (github.com only, needs is:issue)" },
+  }
+  local choices = {}
+  for _, choice in ipairs(descriptions) do
+    choices[#choices + 1] = choice[1]
+  end
+  vim.ui.select(choices, {
+    prompt = "Search type (current: " .. config.values.search.type .. "):",
+    format_item = function(choice)
+      for _, desc in ipairs(descriptions) do
+        if desc[1] == choice then
+          return choice .. " - " .. desc[2]
+        end
+      end
+      return choice
+    end,
+  }, function(choice)
+    if not choice then
+      utils.info "Search type unchanged"
+      return
+    end
+    config.values.search.type = choice
+    utils.info("Search type set to " .. choice .. " for this session")
+  end)
 end
 
 function M.search(...)

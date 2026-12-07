@@ -230,6 +230,9 @@ require"octo".setup {
   ghost_icon = "󰊠 ", -- ghost icon
   copilot_icon = " ", -- copilot icon
   dependabot_icon = " ",
+  download_icon = "", -- release asset download count
+  upvote_icon = " ", -- discussion upvote count
+  review_full_pr_icon = "󰊢 ", -- entire PR entry in the Snacks review commit picker
   comment_icon = "▎",
   outdated_icon = "󰅒 ",
   resolved_icon = " ",
@@ -454,8 +457,9 @@ require"octo".setup {
       goto_file = { lhs = "gf", desc = "go to file" },
       stack_up = { lhs = "]s", desc = "open the next PR up the stack" },
       stack_down = { lhs = "[s", desc = "open the next PR down the stack" },
-      goto_check = { lhs = "<localleader>gc", desc = "open the CI check under the cursor" },
-      toggle_checks = { lhs = "<localleader>tc", desc = "fold or unfold the CI checks list" },
+      create_stack = { lhs = "<localleader>sc", desc = "create/update PR stack" },
+      sync_stack = { lhs = "<localleader>ss", desc = "propagate a change up the PR stack on GitHub" },
+      checkout_stack = { lhs = "<localleader>so", desc = "check out the PR stack locally" },
       add_assignee = { lhs = "<localleader>aa", desc = "add assignee" },
       remove_assignee = { lhs = "<localleader>ad", desc = "remove assignee" },
       create_label = { lhs = "<localleader>lc", desc = "create label" },
@@ -581,6 +585,12 @@ require"octo".setup {
   },
   search = {
     completion_overrides = {}, -- key is a qualifier, value is an array table or a function returning a table
+    -- Search type for issue/PR searches. "auto" uses the legacy ISSUE type
+    -- and upgrades to ISSUE_ADVANCED when the prompt uses advanced search
+    -- syntax (parentheses or AND/OR/NOT). ISSUE_SEMANTIC and ISSUE_HYBRID
+    -- are GitHub.com-only and fall back to lexical search unless the query
+    -- includes is:issue and free text.
+    type = "auto",
   },
   debug = {
     notify_missing_timeline_items = false,

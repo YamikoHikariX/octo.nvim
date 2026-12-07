@@ -119,6 +119,7 @@ local M = {}
 
 ---@class OctoConfigSearch
 ---@field completion_overrides table<string, string[]|fun(argLead: string, cmdLine: string): string[]>
+---@field type ""auto"|"ISSUE"|"ISSUE_ADVANCED"|"ISSUE_SEMANTIC"|"ISSUE_HYBRID"
 
 ---@class OctoConfig Octo configuration settings
 ---@field picker OctoPickers
@@ -134,6 +135,9 @@ local M = {}
 ---@field ghost_icon string
 ---@field copilot_icon string
 ---@field dependabot_icon string
+---@field download_icon string
+---@field upvote_icon string
+---@field review_full_pr_icon string
 ---@field comment_icon string
 ---@field outdated_icon string
 ---@field resolved_icon string
@@ -213,6 +217,9 @@ function M.get_default_values()
     ghost_icon = "󰊠 ", -- ghost icon
     copilot_icon = " ", -- copilot icon
     dependabot_icon = " ",
+    download_icon = "", -- release asset download count
+    upvote_icon = " ", -- discussion upvote count
+    review_full_pr_icon = "󰊢 ", -- entire PR entry in the Snacks review commit picker
     comment_icon = "▎",
     outdated_icon = "󰅒 ",
     resolved_icon = " ",
@@ -437,8 +444,9 @@ function M.get_default_values()
         goto_file = { lhs = "gf", desc = "go to file" },
         stack_up = { lhs = "]s", desc = "open the next PR up the stack" },
         stack_down = { lhs = "[s", desc = "open the next PR down the stack" },
-        goto_check = { lhs = "<localleader>gc", desc = "open the CI check under the cursor" },
-        toggle_checks = { lhs = "<localleader>tc", desc = "fold or unfold the CI checks list" },
+        create_stack = { lhs = "<localleader>sc", desc = "create/update PR stack" },
+        sync_stack = { lhs = "<localleader>ss", desc = "propagate a change up the PR stack on GitHub" },
+        checkout_stack = { lhs = "<localleader>so", desc = "check out the PR stack locally" },
         add_assignee = { lhs = "<localleader>aa", desc = "add assignee" },
         remove_assignee = { lhs = "<localleader>ad", desc = "remove assignee" },
         create_label = { lhs = "<localleader>lc", desc = "create label" },
@@ -564,6 +572,12 @@ function M.get_default_values()
     },
     search = {
       completion_overrides = {}, -- key is a qualifier, value is an array table or a function returning a table
+      -- Search type for issue/PR searches. "auto" uses the legacy ISSUE type
+      -- and upgrades to ISSUE_ADVANCED when the prompt uses advanced search
+      -- syntax (parentheses or AND/OR/NOT). ISSUE_SEMANTIC and ISSUE_HYBRID
+      -- are GitHub.com-only and fall back to lexical search unless the query
+      -- includes is:issue and free text.
+      type = "auto",
     },
     debug = {
       notify_missing_timeline_items = false,
@@ -767,6 +781,11 @@ function M.validate_config()
           validate_type(value, "search.completion_overrides." .. name, { "table", "function" })
         end
       end
+      validate_string_enum(
+        config.search.type,
+        "search.type",
+        { "auto", "ISSUE", "ISSUE_ADVANCED", "ISSUE_SEMANTIC", "ISSUE_HYBRID" }
+      )
     end
     if validate_type(config.suppress_missing_scope, "suppress_missing_scope", "table") then
       validate_type(config.suppress_missing_scope.projects_v2, "suppress_missing_scope.projects_v2", "boolean")
@@ -778,6 +797,9 @@ function M.validate_config()
     validate_type(config.user_icon, "user_icon", "string")
     validate_type(config.ghost_icon, "ghost_icon", "string")
     validate_type(config.copilot_icon, "copilot_icon", "string")
+    validate_type(config.download_icon, "download_icon", "string")
+    validate_type(config.upvote_icon, "upvote_icon", "string")
+    validate_type(config.review_full_pr_icon, "review_full_pr_icon", "string")
     validate_type(config.comment_icon, "comment_icon", "string")
     validate_type(config.outdated_icon, "outdated_icon", "string")
     validate_type(config.resolved_icon, "resolved_icon", "string")
