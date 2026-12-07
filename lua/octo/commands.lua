@@ -2030,6 +2030,7 @@ function M.save_pr(opts)
   local base_ref_name = vim.fn.input {
     prompt = "Enter BASE branch: ",
     default = default_branch,
+    completion = "customlist,v:lua.require'octo.utils'.complete_branches",
     highlight = function(input)
       return { { 0, #input, "String" } }
     end,
@@ -2039,6 +2040,7 @@ function M.save_pr(opts)
   local head_ref_name = vim.fn.input {
     prompt = "Enter HEAD branch: ",
     default = opts.remote_branch,
+    completion = "customlist,v:lua.require'octo.utils'.complete_branches",
     highlight = function(input)
       return { { 0, #input, "String" } }
     end,
