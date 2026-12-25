@@ -44,7 +44,10 @@ end
 
 function M.setup()
   function _G.octo_omnifunc(findstart, base)
-    local buffer = utils.get_current_buffer()
+    local buffer = utils.get_current_buffer() or require("octo.draft").get()
+    if not buffer then
+      return findstart == 1 and -3 or {}
+    end
     -- :help complete-functions
     if findstart == 1 then
       -- findstart

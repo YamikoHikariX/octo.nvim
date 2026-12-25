@@ -529,8 +529,15 @@ query($owner: String!, $name: String!) {
 }
 ]]
 
+  ---@class octo.IssueTemplate
+  ---@field body string
+  ---@field about string
+  ---@field name string
+  ---@field title string
+  ---@field labels? { nodes: { name: string }[] }
+
   ---@class octo.queries.RepositoryTemplates.data.repository
-  ---@field issueTemplates { body: string, about: string, name: string, title: string }[]
+  ---@field issueTemplates octo.IssueTemplate[]
   ---@field pullRequestTemplates { body: string, filename: string }[]
 
   -- https://docs.github.com/en/free-pro-team@latest/graphql/reference/objects#repository
@@ -539,7 +546,7 @@ query($owner: String!, $name: String!) {
   M.repository_templates = [[
 query($owner: String!, $name: String!) {
   repository(owner: $owner, name: $name) {
-    issueTemplates { body about name title  }
+    issueTemplates { body about name title labels(first: 100) { nodes { name } } }
     pullRequestTemplates { body filename }
   }
 }
@@ -1355,6 +1362,16 @@ query($owner: String!, $name: String!) {
   }
 }
 ]] .. fragments.label_connection .. fragments.label
+
+  M.repo_label = [[
+query($owner: String!, $name: String!, $label: String!) {
+  repository(owner: $owner, name: $name) {
+    label(name: $label) {
+      id
+    }
+  }
+}
+]]
 
   M.open_milestones = [[
 query($name: String!, $owner: String!, $n_milestones: Int!) {
