@@ -693,9 +693,12 @@ function M.issue_templates(templates, cb)
 
   -- Add default confirm action if not overridden
   if not custom_actions_defined["confirm"] then
-    final_actions["confirm"] = function(_, item)
-      if type(cb) == "function" then
-        cb(item.template)
+    final_actions["confirm"] = function(picker, item)
+      picker:close()
+      if item and type(cb) == "function" then
+        vim.schedule(function()
+          cb(item.template)
+        end)
       end
     end
   end

@@ -1790,6 +1790,90 @@ function M.change_state(state)
   }
 end
 
+---@param repo string
+---@param names string[]
+---@return string[]? ids nil if a label could not be found
+---@return string? err
+local function get_label_ids(repo, names)
+  local owner, name = utils.split_repo(repo)
+  local ids = {} ---@type string[]
+  for _, label in ipairs(names) do
+    local id, stderr = gh.api.graphql {
+      query = queries.repo_label,
+      f = { owner = owner, name = name, label = label },
+      jq = ".data.repository.label.id",
+      opts = { mode = "sync" },
+    }
+    if not utils.is_blank(stderr) then
+      return nil, stderr
+    end
+    if utils.is_blank(id) then
+      return nil, string.format("there is no label named '%s'", label)
+    end
+    ids[#ids + 1] = vim.trim(id --[[@as string]])
+  end
+  return ids
+end
+
+---@class octo.IssueDraftOpts
+---@field repo string
+---@field title? string
+---@field body? string
+---@field labels? string[]
+
+---Write a new issue in a buffer, `:w` creates it
+---@param opts octo.IssueDraftOpts
+function M.draft_issue(opts)
+  local repo = opts.repo
+
+  require("octo.draft").open {
+    repo = repo,
+    kind = "issue",
+    label = "issue",
+    fields = {
+      { name = "title", value = opts.title },
+      { name = "labels", value = table.concat(opts.labels or {}, ", ") },
+    },
+    body = opts.body,
+    create = function(values, body, done)
+      if utils.is_blank(values.title) then
+        return done "the title is empty"
+      end
+      local names = vim.split(values.labels or "", "%s*,%s*", { trimempty = true })
+      local label_ids, err = get_label_ids(repo, names)
+      if not label_ids then
+        return done(err)
+      end
+      local repo_id = utils.get_repo_id(repo)
+      if not repo_id then
+        return done("cannot find " .. repo)
+      end
+
+      gh.api.graphql {
+        query = mutations.create_issue,
+        jq = ".data.createIssue.issue",
+        F = { input = { repositoryId = repo_id, title = values.title, body = body, labelIds = label_ids } },
+        opts = {
+          cb = function(output, stderr)
+            -- gh can report an error for part of the answer although the issue exists,
+            -- so what counts is whether it sent the issue back
+            local ok, issue = pcall(vim.json.decode, output)
+            if not ok or type(issue) ~= "table" or not issue.number then
+              return done(not utils.is_blank(stderr) and stderr or nil)
+            end
+            done(nil, {
+              message = string.format("Created issue #%d in %s", issue.number, repo),
+              open = function()
+                require("octo").create_buffer("issue", issue, repo, true, nil)
+              end,
+            })
+          end,
+        },
+      }
+    end,
+  }
+end
+
 function M.reference_in_new_issue()
   context.on_comment_in_buffer(function(comment, buffer)
     -- Use savedBody (last synced) for the comment content
@@ -1821,11 +1905,7 @@ function M.reference_in_new_issue()
             local attribution = string.format("_Originally posted by @%s in %s_", author, url)
             local base_body = comment_body .. "\n\n" .. attribution
 
-            M.save_issue {
-              repo = buffer.repo,
-              base_title = base_title,
-              base_body = base_body,
-            }
+            M.draft_issue { repo = buffer.repo, title = base_title, body = base_body }
           end,
         },
       },
@@ -1851,72 +1931,18 @@ function M.create_issue(repo)
   local templates = utils.get_repo_templates(repo)
   if not utils.is_blank(templates) and #templates.issueTemplates > 0 then
     require("octo.picker").issue_templates(templates.issueTemplates, function(selected)
-      M.save_issue {
+      M.draft_issue {
         repo = repo,
-        base_title = selected.title,
-        base_body = selected.body,
+        title = selected.title,
+        body = selected.body,
+        labels = vim.tbl_map(function(label)
+          return label.name
+        end, vim.tbl_get(selected, "labels", "nodes") or {}),
       }
     end)
   else
-    M.save_issue {
-      repo = repo,
-      base_title = "",
-      base_body = "",
-    }
+    M.draft_issue { repo = repo }
   end
-end
-
----@class SaveIssueOpts
----@field repo string
----@field base_title string
----@field base_body? string
-
----@param opts SaveIssueOpts
-function M.save_issue(opts)
-  vim.fn.inputsave()
-  local title = vim.fn.input(string.format("Creating issue in %s. Enter title: ", opts.repo), opts.base_title)
-  vim.fn.inputrestore()
-
-  if utils.is_blank(title) then
-    utils.info "Aborting issue creation"
-    return
-  end
-
-  local body
-  if utils.is_blank(opts.base_body) then
-    local choice = vim.fn.confirm(
-      "Do you want to use the content of the current buffer as the body for the new issue?",
-      "&Yes\n&No\n&Cancel",
-      2
-    )
-    if choice == 1 then
-      local lines = vim.api.nvim_buf_get_lines(0, 0, -1, true)
-      body = utils.escape_char(utils.trim(table.concat(lines, "\n")))
-    elseif choice == 2 then
-      body = constants.NO_BODY_MSG
-    else
-      utils.info "Aborting issue creation"
-      return
-    end
-  else
-    body = utils.escape_char(opts.base_body)
-    -- TODO: let the user edit the template before submitting
-  end
-
-  gh.api.graphql {
-    query = mutations.create_issue,
-    jq = ".data.createIssue.issue",
-    F = { input = { repositoryId = utils.get_repo_id(opts.repo), title = title, body = body } },
-    opts = {
-      cb = gh.create_callback {
-        success = function(output)
-          require("octo").create_buffer("issue", vim.json.decode(output), opts.repo, true, nil)
-          vim.fn.execute "normal! Gk"
-          vim.fn.execute "startinsert"
-        end,
-      },
-    },
-  }
 end
 
 function M.create_pr(is_draft)

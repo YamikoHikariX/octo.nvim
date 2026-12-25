@@ -85,6 +85,11 @@ function M.configure_octo_buffer(bufnr)
 end
 
 function M.save_buffer()
+  local draft = require("octo.draft").get()
+  if draft then
+    require("octo.draft").submit(draft.bufnr)
+    return
+  end
   local buffer = utils.get_current_buffer()
   if not buffer then
     return
@@ -102,6 +107,10 @@ end
 function M.load_buffer(opts)
   opts = opts or {}
   local bufnr = opts.bufnr or vim.api.nvim_get_current_buf()
+  if require("octo.draft").get(bufnr) then
+    require("octo.draft").reset(bufnr)
+    return
+  end
   local winid = vim.api.nvim_get_current_win()
   local cursor_pos = vim.api.nvim_win_get_cursor(winid)
   local bufname = vim.fn.bufname(bufnr)

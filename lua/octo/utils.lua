@@ -982,6 +982,9 @@ function M.get_repo_id(repo)
     jq = ".data.repository.id",
     opts = { mode = "sync" },
   }
+  if M.is_blank(id) then
+    return
+  end
   repo_id_cache[repo] = id
   return id
 end
