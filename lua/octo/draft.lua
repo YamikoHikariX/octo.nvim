@@ -1,14 +1,12 @@
 ---Drafts: write something new in a buffer, `:w` creates it on GitHub.
 ---
----The buffer starts with a header holding one `name: value` line per field,
----followed by the body:
+---The buffer starts with one line per field, followed by the description. The
+---field names are virtual text, so the buffer only holds what the user writes:
 ---
----    ---
----    title: Something is broken
----    labels: bug, ui
----    ---
----
----    The body
+---    Title        Something is broken
+---    Labels       bug, ui
+---    Description  ─────────────────────
+---    The text starts here
 ---
 ---This module only knows about the buffer. What the fields mean, and how to
 ---create the object, is up to the caller (see `octo.DraftOpts`).
@@ -18,12 +16,14 @@ local utils = require "octo.utils"
 
 local M = {}
 
-local HEADER_MARK = "---"
 local namespace = vim.api.nvim_create_namespace "octo_draft"
+local field_namespace = vim.api.nvim_create_namespace "octo_draft_fields"
 
 ---@class octo.DraftField
 ---@field name string
 ---@field value? string
+---@field values? fun(cb: fun(values: string[])) for a comma separated list: gets what to complete it with
+---@field known? string[] what `values` gave
 
 ---Hint about a line of the body. It is shown next to the text, never part of it
 ---@class octo.DraftNote
@@ -50,6 +50,11 @@ local namespace = vim.api.nvim_create_namespace "octo_draft"
 ---@class octo.Draft : octo.DraftOpts
 ---@field bufnr integer
 ---@field creating boolean
+---@field rows integer[] line of every field, 0-based, -1 for a field without one
+---@field marks (integer|false)[] extmark of every field
+---@field line_count integer number of lines after the last change
+---@field undo integer undo state the rows are from
+---@field history table<integer, integer[]> rows by undo state
 ---@field taggable_users? string[] logins for `@` completion
 
 local drafts = {} ---@type table<integer, octo.Draft>
@@ -60,42 +65,177 @@ function M.get(bufnr)
   return drafts[bufnr or vim.api.nvim_get_current_buf()]
 end
 
----Split the lines of a draft into its header values and body
----@param lines string[]
----@param fields octo.DraftField[]
----@return table<string, string>? values nil if the header is broken
----@return string body_or_error
-function M.parse(lines, fields)
-  local known = {} ---@type table<string, boolean>
-  for _, field in ipairs(fields) do
-    known[field.name] = true
+---The name of a field as it is shown
+---@param name string
+---@return string
+local function title_case(name)
+  return name:sub(1, 1):upper() .. name:sub(2)
+end
+
+---Show the name of every field, and where the description starts
+---@param draft octo.Draft
+---@param rows integer[] line of every field, 0-based, -1 for a field without one
+local function place_fields(draft, rows)
+  local bufnr = draft.bufnr
+  vim.api.nvim_buf_clear_namespace(bufnr, field_namespace, 0, -1)
+
+  local body_name = "Description"
+  local width = #body_name
+  for _, field in ipairs(draft.fields) do
+    width = math.max(width, #field.name)
+  end
+  width = width + 2
+
+  draft.marks = {}
+  local last = -1
+  for i, row in ipairs(rows) do
+    draft.marks[i] = false
+    if row ~= -1 then
+      last = row
+      -- One mark follows the line, and tells when it was deleted. It moves along when
+      -- text is typed in front of it, so the name is a mark of its own that does not.
+      draft.marks[i] = vim.api.nvim_buf_set_extmark(bufnr, field_namespace, row, 0, {
+        end_row = row + 1,
+        end_col = 0,
+        strict = false,
+        invalidate = true,
+      })
+      -- Lines above the first field belong to it
+      vim.api.nvim_buf_set_extmark(bufnr, field_namespace, i == 1 and 0 or row, 0, {
+        virt_text = { { ("%-" .. width .. "s"):format(title_case(draft.fields[i].name)), "Comment" } },
+        virt_text_pos = "inline",
+        right_gravity = false,
+      })
+    end
   end
 
-  if vim.trim(lines[1] or "") ~= HEADER_MARK then
-    return nil, "The first line must be " .. HEADER_MARK
+  if last ~= -1 then
+    vim.api.nvim_buf_set_extmark(bufnr, field_namespace, last, 0, {
+      virt_lines = {
+        {
+          { ("%-" .. width .. "s"):format(body_name) .. ("─"):rep(20), "Comment" },
+          { string.format(" New %s in %s, :w creates it, :q! discards it", draft.label, draft.repo), "Comment" },
+        },
+      },
+    })
+  end
+  draft.rows = rows
+  draft.line_count = vim.api.nvim_buf_line_count(bufnr)
+end
+
+---Where the fields are now
+---@param draft octo.Draft
+---@return integer[] rows 0-based, -1 for a field whose line is gone
+local function find_fields(draft)
+  local rows = {} ---@type integer[]
+  local previous = -1
+  local shrunk = vim.api.nvim_buf_line_count(draft.bufnr) < draft.line_count
+  for i, id in ipairs(draft.marks) do
+    local mark = id and vim.api.nvim_buf_get_extmark_by_id(draft.bufnr, field_namespace, id, { details = true }) or {}
+    local row, details = mark[1], mark[3]
+    if not row or (details and details.invalid) then
+      -- The line was deleted, or replaced if there are as many lines as before
+      row = shrunk and -1 or draft.rows[i]
+    end
+    -- Joining lines leaves two fields on the same one
+    rows[i] = row > previous and row or -1
+    previous = math.max(previous, rows[i])
+  end
+  return rows
+end
+
+---@param bufnr integer
+---@return integer
+local function undo_state(bufnr)
+  return vim.fn.undotree(bufnr).seq_cur --[[@as integer]]
+end
+
+---Keep a line for every field, and one for the description, whatever was edited
+---@param draft octo.Draft
+---@param force? boolean also in a state that undo went back to
+local function repair(draft, force)
+  local bufnr = draft.bufnr
+  if not vim.bo[bufnr].modifiable then
+    return
+  end
+  local tree = vim.fn.undotree(bufnr)
+  if tree.seq_cur ~= draft.undo and draft.history[tree.seq_cur] then
+    place_fields(draft, draft.history[tree.seq_cur])
+    draft.undo = tree.seq_cur
+    return
+  end
+  if tree.seq_cur < tree.seq_last and not force then
+    -- In between two changes that were made at once, e.g. by a macro. Adding a line
+    -- here would be a new change, and undo could not go back any further.
+    place_fields(draft, find_fields(draft))
+    draft.undo = tree.seq_cur
+    return
   end
 
+  ---@param row integer
+  local function insert_line(row)
+    vim.api.nvim_buf_call(bufnr, function()
+      -- Make it part of the change that removed the line, so that one `u` undoes both
+      pcall(vim.cmd --[[@as function]], "undojoin")
+      vim.api.nvim_buf_set_lines(bufnr, row, row, false, { "" })
+    end)
+  end
+
+  local rows = find_fields(draft)
+  local previous = -1
+  for i = 1, #rows do
+    if rows[i] == -1 then
+      local row = previous + 1
+      insert_line(row)
+      rows[i] = row
+      for later = i + 1, #rows do
+        rows[later] = rows[later] == -1 and -1 or rows[later] + 1
+      end
+    end
+    previous = rows[i]
+  end
+  if vim.api.nvim_buf_line_count(bufnr) == previous + 1 then
+    insert_line(previous + 1)
+  end
+
+  -- Also renews marks of lines that were replaced
+  place_fields(draft, rows)
+  draft.undo = undo_state(bufnr)
+  draft.history[draft.undo] = rows
+end
+
+---The field on a line of a draft
+---@param draft octo.Draft
+---@param row integer 0-based
+---@return octo.DraftField? field nil in the description
+function M.field_at(draft, row)
+  for i, field_row in ipairs(draft.rows) do
+    if row <= field_row then
+      -- A field may be written on several lines, up to the next one
+      return draft.fields[row == field_row and i or math.max(i - 1, 1)]
+    end
+  end
+end
+
+---@param draft octo.Draft
+---@return table<string, string> values
+---@return string body
+local function read(draft)
+  local lines = vim.api.nvim_buf_get_lines(draft.bufnr, 0, -1, false)
   local values = {} ---@type table<string, string>
-  for i = 2, #lines do
-    local line = lines[i]
-    if vim.trim(line) == HEADER_MARK then
-      local body = table.concat(lines, "\n", i + 1)
-      -- Blank lines around the body go, the indent of its first line stays
-      body = body:gsub("^%s*\n", ""):gsub("%s+$", "")
-      return values, body
-    end
-    if vim.trim(line) ~= "" then
-      local name, value = line:match "^%s*([%w_-]+)%s*:(.*)$"
-      if not name then
-        return nil, string.format("Line %d is not a `name: value` line", i)
-      end
-      if not known[name] then
-        return nil, string.format("Unknown field on line %d: %s", i, name)
-      end
-      values[name] = vim.trim(value)
-    end
+  for i, field in ipairs(draft.fields) do
+    local first = i == 1 and 1 or draft.rows[i] + 1
+    local last = draft.rows[i + 1] or draft.rows[i] + 1
+    local parts = vim.tbl_filter(function(line) ---@param line string
+      return line ~= ""
+    end, vim.tbl_map(vim.trim, vim.list_slice(lines, first, last)))
+    values[field.name] = table.concat(parts, field.values and ", " or " ")
   end
-  return nil, "The header is not closed with " .. HEADER_MARK
+
+  local body = table.concat(lines, "\n", draft.rows[#draft.rows] + 2)
+  -- Blank lines around the body go, the indent of its first line stays
+  body = body:gsub("^%s*\n", ""):gsub("%s+$", "")
+  return values, body
 end
 
 ---Virtual lines do not wrap by themselves
@@ -145,24 +285,25 @@ end
 ---@param draft octo.Draft
 local function render(draft)
   local bufnr = draft.bufnr
-  local lines = { HEADER_MARK }
-  for _, field in ipairs(draft.fields) do
+  local lines, rows = {}, {} ---@type string[], integer[]
+  for i, field in ipairs(draft.fields) do
     -- Values take one line each
-    local value = (field.value or ""):gsub("%s*\n%s*", " ")
-    lines[#lines + 1] = field.name .. ": " .. value
+    lines[i] = (field.value or ""):gsub("%s*\n%s*", " ")
+    rows[i] = i - 1
   end
-  vim.list_extend(lines, { HEADER_MARK, "" })
-  local offset = #lines
   vim.list_extend(lines, vim.split((draft.body or ""):gsub("\r\n", "\n"), "\n"))
 
-  vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, lines)
   vim.api.nvim_buf_clear_namespace(bufnr, namespace, 0, -1)
-  vim.api.nvim_buf_set_extmark(bufnr, namespace, 0, 0, {
-    virt_text = {
-      { string.format("  New %s in %s  (:w creates it, :q! discards it)", draft.label, draft.repo), "Comment" },
-    },
-  })
-  render_notes(draft, offset)
+  -- Undo must not go back to before the initial content
+  local undolevels = vim.bo[bufnr].undolevels
+  vim.bo[bufnr].undolevels = -1
+  vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, lines)
+  vim.bo[bufnr].undolevels = undolevels
+
+  place_fields(draft, rows)
+  render_notes(draft, #rows)
+  draft.undo = undo_state(bufnr)
+  draft.history = { [draft.undo] = rows }
   vim.bo[bufnr].modified = false
 end
 
@@ -212,6 +353,20 @@ function M.open(opts)
   render(draft)
   fetch_mentions(draft)
 
+  for _, field in ipairs(draft.fields) do
+    if field.values then
+      field.values(function(values)
+        field.known = values
+      end)
+    end
+  end
+
+  vim.api.nvim_create_autocmd({ "TextChanged", "TextChangedI", "TextChangedP" }, {
+    buffer = bufnr,
+    callback = function()
+      repair(draft)
+    end,
+  })
   vim.api.nvim_create_autocmd({ "BufDelete", "BufWipeout" }, {
     buffer = bufnr,
     callback = function()
@@ -223,8 +378,39 @@ function M.open(opts)
   vim.bo[bufnr].buftype = "acwrite"
   vim.bo[bufnr].filetype = "octo"
   vim.bo[bufnr].omnifunc = "v:lua.octo_omnifunc"
-  vim.api.nvim_win_set_cursor(0, { 2, #vim.api.nvim_buf_get_lines(bufnr, 1, 2, false)[1] })
+  vim.api.nvim_win_set_cursor(0, { 1, #vim.api.nvim_buf_get_lines(bufnr, 0, 1, false)[1] })
   return bufnr
+end
+
+---Complete a comma separated field, for |complete-functions|
+---@param draft octo.Draft
+---@param findstart integer
+---@param base string
+---@return integer|{ word: string }[]? result nil where there is no such field
+function M.complete(draft, findstart, base)
+  local cursor = vim.api.nvim_win_get_cursor(0)
+  local field = M.field_at(draft, cursor[1] - 1)
+  if not field or not field.values then
+    return
+  end
+  local line = vim.api.nvim_get_current_line()
+  if findstart == 1 then
+    local before = line:sub(1, cursor[2])
+    return #before - #before:match("[^,]*$"):gsub("^%s+", "")
+  end
+
+  local used = {} ---@type table<string, boolean>
+  for value in vim.gsplit(line, ",") do
+    used[vim.trim(value):lower()] = true
+  end
+  local matches = {} ---@type { word: string }[]
+  for _, value in ipairs(field.known or {}) do
+    local lower = value:lower()
+    if lower:find(base:lower(), 1, true) and (not used[lower] or lower == base:lower()) then
+      matches[#matches + 1] = { word = value }
+    end
+  end
+  return matches
 end
 
 ---Close the draft and show what it became in its window, if it still has one
@@ -259,11 +445,8 @@ function M.submit(bufnr)
   -- Until it exists on GitHub, `:q` and `:wq` must not drop the text
   vim.bo[bufnr].modified = true
 
-  local values, body = M.parse(vim.api.nvim_buf_get_lines(bufnr, 0, -1, false), draft.fields)
-  if not values then
-    utils.error(body)
-    return
-  end
+  repair(draft, true)
+  local values, body = read(draft)
 
   draft.creating = true
   vim.bo[bufnr].modifiable = false

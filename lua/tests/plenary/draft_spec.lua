@@ -69,32 +69,167 @@ describe("draft:", function()
     end)
   end
 
-  describe("parse", function()
-    local fields = { { name = "title" }, { name = "labels" } }
+  ---@param keys string
+  local function type_keys(keys)
+    vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(keys, true, false, true), "xt", false)
+    -- Nothing triggers it while a script runs
+    vim.api.nvim_exec_autocmds("TextChanged", { buffer = 0 })
+  end
 
-    it("reads the header and the body", function()
-      local values, body = draft.parse({ "---", "title: a: b", "labels:", "---", "", "one", "---", "two", "" }, fields)
-      eq({ title = "a: b", labels = "" }, values)
-      eq("one\n---\ntwo", body)
+  ---What is shown in front of the lines
+  local function names()
+    local result = {}
+    for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(0, -1, 0, -1, { details = true })) do
+      local details = mark[4]
+      if details.virt_text_pos == "inline" then
+        result[mark[2] + 1] = vim.trim(details.virt_text[1][1])
+      end
+    end
+    return result
+  end
+
+  describe("fields", function()
+    before_each(function()
+      commands.draft_issue { repo = "owner/repo", title = "A title", labels = { "bug" }, body = "The body" }
     end)
 
-    it("keeps the indent of the first body line", function()
-      local _, body = draft.parse({ "---", "---", "", "    code", "" }, fields)
-      eq("    code", body)
+    it("are named next to the text", function()
+      eq({ "A title", "bug", "The body" }, lines())
+      eq({ "Title", "Labels" }, names())
     end)
 
-    it("refuses a broken header", function()
-      eq(nil, (draft.parse({ "title: a", "---" }, fields)))
-      eq(nil, (draft.parse({ "---", "title: a" }, fields)))
-      eq(nil, (draft.parse({ "---", "just text", "---" }, fields)))
-      eq(nil, (draft.parse({ "---", "titel: a", "---" }, fields)))
+    for name, case in pairs {
+      ["a deleted title"] = { "ggdd", { "", "bug", "The body" } },
+      ["deleted labels"] = { "2Gdd", { "A title", "", "The body" } },
+      ["both deleted"] = { "ggdj", { "", "", "The body" } },
+      ["everything deleted"] = { "ggdG", { "", "", "" } },
+      ["a deleted description"] = { "3GdG", { "A title", "bug", "" } },
+      ["joined fields"] = { "ggJ", { "A title bug", "", "The body" } },
+      ["labels joined with the description"] = { "2GJ", { "A title", "bug The body", "" } },
+    } do
+      it("survive " .. name, function()
+        type_keys(case[1])
+        eq(case[2], lines())
+        eq({ "Title", "Labels" }, names())
+        type_keys "u"
+        eq({ "A title", "bug", "The body" }, lines())
+        eq({ "Title", "Labels" }, names())
+        eq(false, vim.bo.modified)
+        type_keys "<C-r>"
+        eq(case[2], lines())
+        eq({ "Title", "Labels" }, names())
+      end)
+    end
+
+    it("take over a line that replaces them", function()
+      type_keys "3GyyggVp"
+      eq({ "The body", "bug", "The body" }, lines())
+      type_keys "3Gyy2GVp"
+      eq({ "The body", "The body", "The body" }, lines())
+      eq({ "Title", "Labels" }, names())
+      vim.api.nvim_buf_set_lines(0, 1, 2, false, { "To Do" })
+      type_keys "gg0iMy <Esc>"
+      eq({ "My The body", "To Do", "The body" }, lines())
+      eq({ "Title", "Labels" }, names())
+      vim.cmd "%s/body/text/"
+      type_keys "ggguu"
+      vim.cmd "write"
+      flush()
+      eq("my the text", created[1].title)
+      eq({ "ID_To Do" }, created[1].labelIds)
+      eq("The text", created[1].body)
+    end)
+
+    it("can be written on several lines", function()
+      type_keys "ggomore<Esc>"
+      eq({ "Title", nil, "Labels" }, names())
+      type_keys "ggOfirst<Esc>"
+      eq({ "Title", nil, nil, "Labels" }, names())
+      vim.cmd "write"
+      flush()
+      eq("first A title more", created[1].title)
+      eq({ "ID_bug" }, created[1].labelIds)
+      eq("The body", created[1].body)
+    end)
+
+    it("send the description as it is written", function()
+      type_keys "2Go    code<CR><Esc>"
+      vim.cmd "write"
+      flush()
+      eq("    code\n\nThe body", created[1].body)
+    end)
+
+    it("let undo go through the changes of a macro", function()
+      type_keys "ggddkP"
+      type_keys "u"
+      type_keys "u"
+      eq({ "A title", "bug", "The body" }, lines())
+      eq({ "Title", "Labels" }, names())
+      type_keys "<C-r>"
+      type_keys "<C-r>"
+      eq({ "Title", "Labels" }, names())
+    end)
+
+    it("do not let undo go back to an empty buffer", function()
+      type_keys "uuu"
+      eq({ "A title", "bug", "The body" }, lines())
+    end)
+  end)
+
+  describe("label completion", function()
+    ---@param line string
+    local function complete(line)
+      commands.draft_issue { repo = "owner/repo" }
+      vim.api.nvim_buf_set_lines(0, 1, 2, false, { line })
+      vim.api.nvim_exec_autocmds("TextChanged", { buffer = 0 })
+      -- Insert mode can be behind the last character
+      vim.wo.virtualedit = "onemore"
+      vim.api.nvim_win_set_cursor(0, { 2, #line })
+      local start = octo_omnifunc(1, "")
+      return start,
+        vim.tbl_map(function(item)
+          return item.word
+        end, octo_omnifunc(0, line:sub(start + 1)))
+    end
+
+    before_each(function()
+      require("octo.completion").setup()
+      gh.api.get = function(opts)
+        if opts[1]:match "/labels" then
+          opts.opts.cb("bug\nTo Do\nTo Review\n", "", 0)
+        end
+      end
+    end)
+
+    it("offers the labels of the repo", function()
+      local start, words = complete ""
+      eq(0, start)
+      eq({ "bug", "To Do", "To Review" }, words)
+    end)
+
+    it("completes names with spaces after a comma", function()
+      local start, words = complete "bug, to d"
+      eq(5, start)
+      eq({ "To Do" }, words)
+    end)
+
+    it("leaves out labels that are already there", function()
+      local _, words = complete "bug, To Do, "
+      eq({ "To Review" }, words)
+    end)
+
+    it("is not offered elsewhere", function()
+      commands.draft_issue { repo = "owner/repo" }
+      eq(-2, octo_omnifunc(1, ""))
+      vim.api.nvim_win_set_cursor(0, { 3, 0 })
+      eq(-2, octo_omnifunc(1, ""))
     end)
   end)
 
   describe("new issue", function()
     it("prefills the title, labels and body", function()
       commands.draft_issue { repo = "owner/repo", title = "Bug: ", labels = { "bug", "To Do" }, body = "one\r\ntwo" }
-      eq({ "---", "title: Bug: ", "labels: bug, To Do", "---", "", "one", "two" }, lines())
+      eq({ "Bug: ", "bug, To Do", "one", "two" }, lines())
       eq("octo://owner/repo/issue/new", vim.api.nvim_buf_get_name(0))
       eq(false, vim.bo.modified)
       eq({}, created)
@@ -119,13 +254,14 @@ describe("draft:", function()
       )
       commands.draft_issue { repo = "owner/repo", title = "A title", body = template.body, form = template.form }
       local notes = {}
-      for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(0, -1, 0, -1, { details = true })) do
+      local namespace = vim.api.nvim_get_namespaces().octo_draft
+      for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(0, namespace, 0, -1, { details = true })) do
         for _, line in ipairs(mark[4].virt_lines or {}) do
           notes[#notes + 1] = { row = mark[2], text = line[1][1] }
         end
       end
-      eq({ { row = 5, text = "A link" } }, notes)
-      eq("### Ref", lines()[6])
+      eq({ { row = 2, text = "A link" } }, notes)
+      eq("### Ref", lines()[3])
       vim.cmd "write"
       flush()
       eq("### Ref\n\n_No response_", created[1].body)
@@ -221,7 +357,7 @@ describe("draft:", function()
       commands.draft_issue { repo = "owner/repo", title = "A title", body = "The body" }
       vim.api.nvim_buf_set_lines(0, 0, -1, false, { "changed" })
       vim.cmd "edit!"
-      eq({ "---", "title: A title", "labels: ", "---", "", "The body" }, lines())
+      eq({ "A title", "", "The body" }, lines())
       eq(false, vim.bo.modified)
     end)
 

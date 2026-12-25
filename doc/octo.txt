@@ -530,15 +530,14 @@ DRAFTS                                          *octo-drafts*
 `:Octo issue create` opens a buffer to write the new issue in. If the repo has
 issue templates you pick one first, and the draft starts from it: >
 
-  ---
-  title: Something is broken
-  labels: bug, ui
-  ---
-
+  Title        Something is broken
+  Labels       bug, ui
+  Description  ────────────────────
   The description of the issue
 <
-The lines between the `---` marks are the fields of the issue, `labels` is a
-comma separated list. Everything below them is the description.
+The names on the left are not part of the text. A field cannot be removed: if
+its line is deleted, an empty one takes its place. `labels` is a comma separated
+list, which 'omnifunc' (|i_CTRL-X_CTRL-O|) completes with the labels of the repo.
 
   :w    creates the issue and shows it in place of the draft
   :wq   creates the issue and closes the window
