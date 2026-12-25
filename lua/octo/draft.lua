@@ -114,7 +114,7 @@ local function place_fields(draft, rows)
       virt_lines = {
         {
           { ("%-" .. width .. "s"):format(body_name) .. ("─"):rep(20), "Comment" },
-          { string.format(" New %s in %s, :w creates it, :q! discards it", draft.label, draft.repo), "Comment" },
+          { string.format(" New %s in %s, :w creates it, :bd! discards it", draft.label, draft.repo), "Comment" },
         },
       },
     })
@@ -367,10 +367,20 @@ function M.open(opts)
       repair(draft)
     end,
   })
-  vim.api.nvim_create_autocmd({ "BufDelete", "BufWipeout" }, {
+  vim.api.nvim_create_autocmd({ "BufUnload", "BufWipeout" }, {
     buffer = bufnr,
     callback = function()
-      drafts[bufnr] = nil
+      -- `:edit!` unloads the buffer as well, but it is back by then
+      vim.schedule(function()
+        if vim.api.nvim_buf_is_loaded(bufnr) then
+          return
+        end
+        -- The text is gone, so leave nothing to go back to
+        drafts[bufnr] = nil
+        if vim.api.nvim_buf_is_valid(bufnr) then
+          vim.api.nvim_buf_delete(bufnr, { force = true })
+        end
+      end)
     end,
   })
 

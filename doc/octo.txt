@@ -541,7 +541,7 @@ list, which 'omnifunc' (|i_CTRL-X_CTRL-O|) completes with the labels of the repo
 
   :w    creates the issue and shows it in place of the draft
   :wq   creates the issue and closes the window
-  :q!   discards the draft, nothing is created
+  :bd!  discards the draft, nothing is created
   :e!   goes back to the initial text
 
 If the issue cannot be created, e.g. because the title is empty or a label does

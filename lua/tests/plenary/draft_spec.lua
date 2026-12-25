@@ -353,10 +353,36 @@ describe("draft:", function()
       eq(7, opened[1].number)
     end)
 
+    for _, command in ipairs { "bdelete!", "bwipeout!", "quit!", "bunload!" } do
+      it("is gone after :" .. command, function()
+        vim.cmd "vsplit"
+        commands.draft_issue { repo = "owner/repo", title = "A title" }
+        local bufnr = vim.api.nvim_get_current_buf()
+        vim.api.nvim_buf_set_lines(bufnr, 0, 1, false, { "Changed" })
+        vim.cmd(command)
+        flush()
+        eq(false, vim.api.nvim_buf_is_valid(bufnr))
+        eq(nil, draft.get(bufnr))
+        eq({}, created)
+      end)
+    end
+
+    it("stays when its window shows something else", function()
+      commands.draft_issue { repo = "owner/repo", title = "A title" }
+      local bufnr = vim.api.nvim_get_current_buf()
+      vim.api.nvim_buf_set_lines(bufnr, 0, 1, false, { "Changed" })
+      vim.o.hidden = true
+      vim.cmd "enew"
+      flush()
+      vim.cmd("buffer " .. bufnr)
+      eq("Changed", lines()[1])
+    end)
+
     it("goes back to the initial text on :edit!", function()
       commands.draft_issue { repo = "owner/repo", title = "A title", body = "The body" }
       vim.api.nvim_buf_set_lines(0, 0, -1, false, { "changed" })
       vim.cmd "edit!"
+      flush()
       eq({ "A title", "", "The body" }, lines())
       eq(false, vim.bo.modified)
     end)
