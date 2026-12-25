@@ -1815,6 +1815,26 @@ local function get_label_ids(repo, names)
   return ids
 end
 
+---@param repo string
+---@param cb fun(names: string[])
+local function get_label_names(repo, cb)
+  gh.api.get {
+    "repos/{repo}/labels?per_page=100",
+    format = { repo = repo },
+    paginate = true,
+    jq = ".[].name",
+    opts = {
+      cb = gh.create_callback {
+        success = function(output)
+          cb(vim.split(output, "\n", { trimempty = true }))
+        end,
+        -- Completion has nothing to offer then, writing the names still works
+        failure = function() end,
+      },
+    },
+  }
+end
+
 ---@class octo.IssueDraftOpts
 ---@field repo string
 ---@field title? string
@@ -1833,7 +1853,13 @@ function M.draft_issue(opts)
     label = "issue",
     fields = {
       { name = "title", value = opts.title },
-      { name = "labels", value = table.concat(opts.labels or {}, ", ") },
+      {
+        name = "labels",
+        value = table.concat(opts.labels or {}, ", "),
+        values = function(cb)
+          get_label_names(repo, cb)
+        end,
+      },
     },
     body = opts.body,
     notes = opts.form and opts.form.notes,
