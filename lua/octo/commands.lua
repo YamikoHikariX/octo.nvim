@@ -1860,6 +1860,11 @@ function M.save_issue(opts)
   local title = vim.fn.input(string.format("Creating issue in %s. Enter title: ", opts.repo), opts.base_title)
   vim.fn.inputrestore()
 
+  if utils.is_blank(title) then
+    utils.info "Aborting issue creation"
+    return
+  end
+
   local body
   if utils.is_blank(opts.base_body) then
     local choice = vim.fn.confirm(
@@ -1870,8 +1875,11 @@ function M.save_issue(opts)
     if choice == 1 then
       local lines = vim.api.nvim_buf_get_lines(0, 0, -1, true)
       body = utils.escape_char(utils.trim(table.concat(lines, "\n")))
-    else
+    elseif choice == 2 then
       body = constants.NO_BODY_MSG
+    else
+      utils.info "Aborting issue creation"
+      return
     end
   else
     body = utils.escape_char(opts.base_body)
