@@ -1002,6 +1002,15 @@ function M.cwd_is_git()
   return out == "true"
 end
 
+---gh prints nothing when it fails, e.g. when not logged in, and `null` for a missing object
+---@param output string?
+---@param opts? table<string, any> see |vim.json.decode()|
+---@return table?
+local function decode_object(output, opts)
+  local ok, object = pcall(vim.json.decode, output, opts or {})
+  return ok and type(object) == "table" and object or nil
+end
+
 ---Gets repo info
 ---@param repo string
 function M.get_repo_info(repo)
@@ -1010,18 +1019,18 @@ function M.get_repo_info(repo)
   end
 
   local owner, name = M.split_repo(repo)
-  local output = gh.api.graphql {
+  local output, stderr = gh.api.graphql {
     query = queries.repository,
     fields = { owner = owner, name = name },
     jq = ".data.repository",
     opts = { mode = "sync" },
   }
-  if not output then
-    M.error "Failed to get repo info"
+  ---@type octo.Repository?
+  local info = decode_object(output)
+  if not info then
+    M.error("Failed to get repo info" .. (M.is_blank(stderr) and "" or ": " .. stderr))
     return
   end
-  ---@type octo.Repository
-  local info = vim.json.decode(output)
   repo_info_cache[repo] = info
   return info
 end
@@ -1078,18 +1087,18 @@ function M.get_repo_templates(repo)
   end
 
   local owner, name = M.split_repo(repo)
-  local output = gh.api.graphql {
+  local output, stderr = gh.api.graphql {
     query = queries.repository_templates,
     fields = { owner = owner, name = name },
     jq = ".data.repository",
     opts = { mode = "sync" },
   }
-  if not output then
-    M.error "Failed to get repo templates"
+  ---@type octo.queries.RepositoryTemplates.data.repository?
+  local templates = decode_object(output, { luanil = { object = true } })
+  if not templates then
+    M.error("Failed to get repo templates" .. (M.is_blank(stderr) and "" or ": " .. stderr))
     return
   end
-  ---@type octo.queries.RepositoryTemplates.data.repository
-  local templates = vim.json.decode(output, { luanil = { object = true } })
 
   -- GitHub's API only lists the Markdown templates
   local files = templates.issueTemplateFiles and templates.issueTemplateFiles.entries or {}

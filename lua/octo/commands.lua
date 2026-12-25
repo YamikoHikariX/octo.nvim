@@ -1984,7 +1984,10 @@ function M.create_issue(repo)
   end
 
   local templates = utils.get_repo_templates(repo)
-  if not utils.is_blank(templates) and #templates.issueTemplates > 0 then
+  if not templates then
+    return
+  end
+  if #templates.issueTemplates > 0 then
     require("octo.picker").issue_templates(templates.issueTemplates, function(selected)
       M.draft_issue {
         repo = repo,
