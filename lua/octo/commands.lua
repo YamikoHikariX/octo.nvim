@@ -2096,16 +2096,30 @@ function M.draft_pr(opts)
   end
 
   local pushed = utils.remote_branch_exists(opts.repo, opts.local_branch)
-  if pushed then
-    local range = string.format("refs/remotes/%s/%s..refs/heads/%s", remote, opts.local_branch, opts.local_branch)
-    local ahead = tonumber(vim.fn.system { "git", "rev-list", "--count", range })
-    if vim.v.shell_error == 0 and ahead and ahead > 0 then
-      utils.info(
-        string.format(
-          "%d commit(s) on '%s' are not pushed, the pull request will not have them",
-          ahead,
-          opts.local_branch
-        )
+
+  ---@param ref string
+  ---@return integer? count commits of the local branch that `ref` lacks, nil if there is no such ref
+  local function count_missing(ref)
+    local range = string.format("%s..refs/heads/%s", ref, opts.local_branch)
+    local result = vim.system({ "git", "rev-list", "--count", range }, { cwd = cwd, text = true }):wait()
+    return result.code == 0 and tonumber(result.stdout) or nil
+  end
+
+  ---What `:w` has to push first. This changes while the draft is open: by a commit,
+  ---or when the branch was pushed but the pull request could not be created
+  ---@return string?
+  local function get_push()
+    if not pushed then
+      return string.format("push '%s' to %s", opts.local_branch, remote)
+    end
+    local count = count_missing(string.format("refs/remotes/%s/%s", remote, opts.local_branch))
+    if count and count > 0 then
+      return string.format(
+        "push %d new commit%s on '%s' to %s",
+        count,
+        count == 1 and "" or "s",
+        opts.local_branch,
+        remote
       )
     end
   end
@@ -2132,7 +2146,7 @@ function M.draft_pr(opts)
       },
     },
     body = body,
-    before = not pushed and string.format("push '%s' to %s", opts.local_branch, remote) or nil,
+    get_before = get_push,
     create = function(values, text, done)
       if utils.is_blank(values.title) then
         return done "the title is empty"
@@ -2173,11 +2187,23 @@ function M.draft_pr(opts)
       end
 
       -- `user:branch` is a branch of somebody else
-      if values.head:find(":", 1, true) or utils.remote_branch_exists(opts.repo, values.head) then
+      if values.head:find(":", 1, true) then
         return create()
       end
-      -- Push only what the draft announced, not under a mistyped name
-      if pushed then
+      if values.head == opts.local_branch then
+        -- GitHub refuses this as well, but only after the branch was pushed for nothing
+        if
+          opts.target == opts.repo and count_missing(string.format("refs/remotes/%s/%s", remote, values.base)) == 0
+        then
+          return done(string.format("'%s' has no commits that '%s' does not have", values.head, values.base))
+        end
+        if not get_push() then
+          return create()
+        end
+      elseif utils.remote_branch_exists(opts.repo, values.head) then
+        return create()
+      elseif pushed then
+        -- Push only what the draft announced, not under a mistyped name
         return done(string.format("there is no branch '%s' in %s", values.head, opts.repo))
       end
       utils.info(string.format("Pushing '%s' to %s ...", opts.local_branch, remote))
@@ -2188,6 +2214,7 @@ function M.draft_pr(opts)
           if result.code ~= 0 then
             return done("the push failed\n" .. vim.trim(result.stderr or ""))
           end
+          pushed = pushed or values.head == opts.local_branch
           create()
         end)
       )

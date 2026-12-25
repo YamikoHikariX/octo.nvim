@@ -52,13 +52,14 @@ local field_namespace = vim.api.nvim_create_namespace "octo_draft_fields"
 ---@field label string how the object is called in messages (e.g. "issue")
 ---@field fields octo.DraftField[] the title, then the details in the order they are shown
 ---@field body? string
----@field before? string what else `:w` does, before it creates the object
+---@field get_before? fun(): string? what else `:w` does now, before it creates the object
 ---@field notes? octo.DraftNote[]
 ---@field create fun(values: table<string, string>, body: string, done: octo.DraftDone) creates the object, then calls `done` once
 
 ---@class octo.Draft : octo.DraftOpts
 ---@field bufnr integer
 ---@field creating boolean
+---@field before? string what `get_before` gave last
 ---@field rows integer[] line of every field, 0-based, -1 for a field without one
 ---@field marks (integer|false)[] extmark of every field
 ---@field line_count integer number of lines after the last change
@@ -361,6 +362,20 @@ local function render(draft)
   vim.bo[bufnr].modified = false
 end
 
+---Find out again what `:w` does before it creates the object, and show it
+---@param bufnr integer
+function M.refresh(bufnr)
+  local draft = drafts[bufnr]
+  if not draft or not draft.get_before or draft.creating then
+    return
+  end
+  local before = draft.get_before()
+  if before ~= draft.before then
+    draft.before = before
+    place_fields(draft, draft.rows)
+  end
+end
+
 ---Restore the initial content of a draft (`:edit!`)
 ---@param bufnr integer
 function M.reset(bufnr)
@@ -404,6 +419,7 @@ function M.open(opts)
 
   vim.bo[bufnr].swapfile = false
   vim.api.nvim_buf_set_name(bufnr, buffer_name(draft))
+  draft.before = draft.get_before and draft.get_before()
   render(draft)
   fetch_mentions(draft)
 
@@ -419,6 +435,13 @@ function M.open(opts)
     buffer = bufnr,
     callback = function()
       repair(draft)
+    end,
+  })
+  -- E.g. after a commit in another window or program
+  vim.api.nvim_create_autocmd({ "BufEnter", "FocusGained" }, {
+    buffer = bufnr,
+    callback = function()
+      M.refresh(bufnr)
     end,
   })
   vim.api.nvim_create_autocmd({ "BufUnload", "BufWipeout" }, {
@@ -509,6 +532,7 @@ function M.submit(bufnr)
     return
   end
 
+  M.refresh(bufnr)
   -- Until it exists on GitHub, `:q` and `:wq` must not drop the text
   vim.bo[bufnr].modified = true
 
