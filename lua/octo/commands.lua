@@ -716,7 +716,16 @@ function M.setup()
         gh.pr.update_branch {
           buffer:pullRequest().number,
           repo = buffer:pullRequest().baseRepository.nameWithOwner,
-          opts = { cb = gh.create_callback {} },
+          opts = {
+            cb = function(output, stderr, status)
+              if status ~= 0 then
+                utils.error(utils.is_blank(stderr) and "Failed to update the branch" or stderr)
+                return
+              end
+              utils.info(utils.is_blank(output) and "Branch updated" or output)
+              refresh_after_cli_action(buffer.bufnr)
+            end,
+          },
         }
       end),
       subscription = context.within_pr(function(buffer)
