@@ -122,15 +122,15 @@ describe("new pull request:", function()
   local function hint()
     for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(0, -1, 0, -1, { details = true })) do
       local rows = mark[4].virt_lines
-      if rows then
-        return vim.trim(rows[1][1][1])
+      if rows and not mark[4].virt_lines_above then
+        return rows[1][1][1]
       end
     end
   end
 
   it("starts from the last commit, and touches nothing", function()
     commands.create_pr "draft"
-    eq({ "Add a thing", "main", "feature", "draft", "Because of reasons", "and more" }, lines())
+    eq({ "Add a thing", "feature", "main", "draft", "Because of reasons", "and more" }, lines())
     eq("octo://me/repo/pull/new", vim.api.nvim_buf_get_name(0))
     eq({ "main" }, pushed_branches())
     eq({}, created)
@@ -141,7 +141,7 @@ describe("new pull request:", function()
     templates.pullRequestTemplates = { { body = "## What" } }
     config.values.pull_requests.use_branch_name_as_title = true
     commands.create_pr()
-    eq({ "feature", "main", "feature", "ready", "## What" }, lines())
+    eq({ "feature", "feature", "main", "ready", "## What" }, lines())
   end)
 
   it("pushes the branch and is created on write", function()
@@ -169,7 +169,7 @@ describe("new pull request:", function()
     git("commit", "-q", "--allow-empty", "-m", "later")
     commands.create_pr()
     eq({ "1 commit(s) on 'feature' are not pushed, the pull request will not have them" }, infos)
-    assert(vim.startswith(hint(), "Description"))
+    assert(vim.startswith(hint(), ":w creates this pull request"))
     write()
     eq(before, git("-C", remote, "rev-parse", "feature"))
     eq(1, #created)
@@ -179,8 +179,8 @@ describe("new pull request:", function()
   it("uses the edited fields, and the head as the name to push to", function()
     commands.create_pr "draft"
     set(1, "Better title")
-    set(2, "develop")
-    set(3, "other-name")
+    set(2, "other-name")
+    set(3, "develop")
     set(4, "Ready")
     write()
     eq({ "main", "other-name" }, pushed_branches())
@@ -193,7 +193,7 @@ describe("new pull request:", function()
   it("does not push under another name when the branch is there", function()
     git("push", "-q", "origin", "feature")
     commands.create_pr "draft"
-    set(3, "featrue")
+    set(2, "featrue")
     write()
     eq({ "feature", "main" }, pushed_branches())
     eq({}, created)
@@ -216,8 +216,8 @@ describe("new pull request:", function()
 
   for name, change in pairs {
     ["without a title"] = { 1, "", "the title is empty" },
-    ["without a base"] = { 2, "", "the base is empty" },
-    ["without a head"] = { 3, "", "the head is empty" },
+    ["without a base"] = { 3, "", "the branch to merge into is empty" },
+    ["without a head"] = { 2, "", "the branch to merge from is empty" },
     ["with an unknown status"] = { 4, "later", "the status is neither draft nor ready" },
   } do
     it("is neither pushed nor created " .. name, function()
@@ -269,7 +269,7 @@ describe("new pull request:", function()
   it("completes branches and the status", function()
     require("octo.completion").setup()
     commands.create_pr "draft"
-    vim.api.nvim_win_set_cursor(0, { 2, 0 })
+    vim.api.nvim_win_set_cursor(0, { 3, 0 })
     eq(0, octo_omnifunc(1, ""))
     eq({ { word = "main" } }, octo_omnifunc(0, "ma"))
     vim.api.nvim_win_set_cursor(0, { 4, 0 })

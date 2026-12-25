@@ -222,6 +222,22 @@ function OctoBuffer:render_threads(threads)
   self.ready = true
 end
 
+---Set how the current window shows an octo buffer
+function M.set_window_options()
+  vim.wo[0][0].conceallevel = config.values.ui.conceallevel
+  vim.cmd [[setlocal nonumber norelativenumber nocursorline wrap]]
+
+  if config.values.ui.use_signcolumn then
+    vim.cmd [[setlocal signcolumn=yes]]
+  end
+  if config.values.ui.use_statuscolumn then
+    vim.opt_local.statuscolumn = [[%!v:lua.require'octo.ui.statuscolumn'.statuscolumn()]]
+  end
+  if config.values.ui.use_foldtext then
+    vim.opt_local.foldtext = [[v:lua.require'octo.folds'.foldtext()]]
+  end
+end
+
 ---Configures the buffer
 function OctoBuffer:configure()
   -- configure buffer
@@ -229,19 +245,10 @@ function OctoBuffer:configure()
     vim.cmd [[setlocal filetype=octo]]
     vim.cmd [[setlocal buftype=acwrite]]
     vim.cmd [[setlocal omnifunc=v:lua.octo_omnifunc]]
-    vim.wo[0][0].conceallevel = config.values.ui.conceallevel
-    vim.cmd [[setlocal nonumber norelativenumber nocursorline wrap]]
+    M.set_window_options()
 
-    if config.values.ui.use_signcolumn then
-      vim.cmd [[setlocal signcolumn=yes]]
+    if config.values.ui.use_signcolumn or config.values.ui.use_statuscolumn then
       autocmds.update_signs(self.bufnr)
-    end
-    if config.values.ui.use_statuscolumn then
-      vim.opt_local.statuscolumn = [[%!v:lua.require'octo.ui.statuscolumn'.statuscolumn()]]
-      autocmds.update_signs(self.bufnr)
-    end
-    if config.values.ui.use_foldtext then
-      vim.opt_local.foldtext = [[v:lua.require'octo.folds'.foldtext()]]
     end
   end)
 
