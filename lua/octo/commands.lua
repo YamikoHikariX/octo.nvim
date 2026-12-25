@@ -1835,6 +1835,29 @@ local function get_label_names(repo, cb)
   }
 end
 
+---Finish a draft with what GitHub answered
+---@param kind "issue"|"pull"
+---@param label string
+---@param repo string
+---@param done octo.DraftDone
+---@return fun(output: string, stderr: string)
+local function on_created(kind, label, repo, done)
+  return function(output, stderr)
+    -- gh can report an error for part of the answer although the object exists,
+    -- so what counts is whether it sent the object back
+    local ok, obj = pcall(vim.json.decode, output)
+    if not ok or type(obj) ~= "table" or not obj.number then
+      return done(not utils.is_blank(stderr) and stderr or nil)
+    end
+    done(nil, {
+      message = string.format("Created %s #%d in %s", label, obj.number, repo),
+      open = function()
+        require("octo").create_buffer(kind, obj, repo, true, nil)
+      end,
+    })
+  end
+end
+
 ---@class octo.IssueDraftOpts
 ---@field repo string
 ---@field title? string
@@ -1856,6 +1879,7 @@ function M.draft_issue(opts)
       {
         name = "labels",
         value = table.concat(opts.labels or {}, ", "),
+        list = true,
         values = function(cb)
           get_label_names(repo, cb)
         end,
@@ -1889,20 +1913,7 @@ function M.draft_issue(opts)
         jq = ".data.createIssue.issue",
         F = { input = { repositoryId = repo_id, title = values.title, body = body, labelIds = label_ids } },
         opts = {
-          cb = function(output, stderr)
-            -- gh can report an error for part of the answer although the issue exists,
-            -- so what counts is whether it sent the issue back
-            local ok, issue = pcall(vim.json.decode, output)
-            if not ok or type(issue) ~= "table" or not issue.number then
-              return done(not utils.is_blank(stderr) and stderr or nil)
-            end
-            done(nil, {
-              message = string.format("Created issue #%d in %s", issue.number, repo),
-              open = function()
-                require("octo").create_buffer("issue", issue, repo, true, nil)
-              end,
-            })
-          end,
+          cb = on_created("issue", "issue", repo, done),
         },
       }
     end,
@@ -2015,174 +2026,171 @@ function M.create_pr(is_draft)
     end
   end
 
-  -- get repo info
   local info = utils.get_repo_info(repo)
-  if info == nil or info == vim.NIL then
+  if not info then
     return
   end
 
-  -- repo candidates = self + parent (in case of fork)
-  local repo_candidates_entries = { "Select target repo", "1. " .. repo }
-  local repo_candidates = { repo }
-  if info.isFork then
-    table.insert(repo_candidates_entries, "2. " .. info.parent.nameWithOwner)
-    table.insert(repo_candidates, info.parent.nameWithOwner)
+  local local_branch = vim.trim(vim.fn.system { "git", "rev-parse", "--abbrev-ref", "HEAD" })
+  if vim.v.shell_error ~= 0 or local_branch == "HEAD" then
+    utils.error "Not on a branch"
+    return
   end
 
-  -- get current local branch
-  local cmd = "git rev-parse --abbrev-ref HEAD"
-  local local_branch = string.gsub(vim.fn.system(cmd), "%s+", "")
-
-  local remote_branch_exists = utils.remote_branch_exists(repo, local_branch)
-  local remote_branch = local_branch
-  if not remote_branch_exists then
-    local choice =
-      vim.fn.confirm("Remote branch '" .. local_branch .. "' does not exist. Push local one?", "&Yes\n&No\n&Cancel", 2)
-    if choice == 1 then
-      local remote = "origin"
-      remote_branch = vim.fn.input {
-        prompt = "Enter remote branch name: ",
-        default = local_branch,
-        highlight = function(input)
-          return { { 0, #input, "String" } }
-        end,
-      }
-      utils.info(string.format("Pushing '%s' to '%s:%s' ...", local_branch, remote, remote_branch))
-      local ok, Job = pcall(require, "plenary.job")
-      if ok then
-        local job = Job:new {
-          command = "git",
-          args = { "push", remote, local_branch .. ":" .. remote_branch },
-          cwd = vim.fn.getcwd(),
-        }
-        job:sync()
-        --local stdout = table.concat(job:result(), "\n")
-        local stderr = table.concat(job:stderr_result(), "\n")
-        if not utils.is_blank(stderr) then
-          utils.error(stderr)
-        end
-      else
-        utils.error "Aborting PR creation"
-        return
-      end
-    else
-      utils.error "Aborting PR creation"
-      return
+  ---@param target string? repo to create the PR in
+  local function open(target)
+    if target then
+      M.draft_pr { repo = repo, target = target, local_branch = local_branch, is_draft = is_draft }
     end
   end
 
-  local templates = utils.get_repo_templates(repo)
-  local base_body = ""
-  if not utils.is_blank(templates) and #templates.pullRequestTemplates > 0 then
-    base_body = templates.pullRequestTemplates[1].body
+  if info.isFork and type(info.parent) == "table" then
+    vim.ui.select({ info.parent.nameWithOwner, repo }, { prompt = "Create the pull request in" }, open)
+  else
+    open(repo)
   end
-  M.save_pr {
-    repo = repo,
-    base_title = "",
-    base_body = base_body,
-    candidates = repo_candidates,
-    candidate_entries = repo_candidates_entries,
-    is_draft = is_draft,
-    info = info,
-    remote_branch = remote_branch,
-  }
 end
 
-function M.save_pr(opts)
-  vim.fn.inputsave()
-  local repo_idx = 1
-  if #opts.candidates > 1 then
-    repo_idx = vim.fn.inputlist(opts.candidate_entries)
+---The name of the git remote of a repo
+---@param repo string
+---@return string
+local function get_remote_of(repo)
+  local remotes = utils.parse_git_remote()
+  if remotes.origin and remotes.origin.repo == repo then
+    return "origin"
   end
-
-  local conf = config.values
-  local use_branch_name_as_title = conf.pull_requests.use_branch_name_as_title or false
-  -- title and body
-  local title, body
-  local last_commit = string.gsub(vim.fn.system "git log -1 --pretty=%B", "%s+$", "")
-  local last_commit_lines = vim.split(last_commit, "\n")
-  if #last_commit_lines >= 1 then
-    title = last_commit_lines[1]
-  end
-  if use_branch_name_as_title then
-    title = opts.remote_branch
-  end
-  if #last_commit_lines > 1 then
-    if utils.is_blank(last_commit_lines[2]) and #last_commit_lines > 2 then
-      body = table.concat(vim.list_slice(last_commit_lines, 3, #last_commit_lines), "\n")
-    else
-      body = table.concat(vim.list_slice(last_commit_lines, 2, #last_commit_lines), "\n")
+  for name, remote in pairs(remotes) do
+    if remote.repo == repo then
+      return name
     end
   end
-  if not utils.is_blank(opts.base_body) then
-    body = opts.base_body
-    --TODO: append last commit?
-    -- TODO: let the use edit the body
+  return "origin"
+end
+
+---@class octo.PullRequestDraftOpts
+---@field repo string where the branch is
+---@field target string where the pull request goes, differs from `repo` for a fork
+---@field local_branch string
+---@field is_draft boolean
+
+---Write a new pull request in a buffer, `:w` pushes the branch if needed and creates it
+---@param opts octo.PullRequestDraftOpts
+function M.draft_pr(opts)
+  local info = utils.get_repo_info(opts.target)
+  if not info then
+    return
+  end
+  local cwd = vim.fn.getcwd()
+  local remote = get_remote_of(opts.repo)
+
+  local commit = vim.split(vim.trim(vim.fn.system { "git", "log", "-1", "--pretty=%B" }), "\n")
+  local title = commit[1]
+  if config.values.pull_requests.use_branch_name_as_title then
+    title = opts.local_branch
+  end
+  local body = vim.trim(table.concat(commit, "\n", 2))
+  local templates = utils.get_repo_templates(opts.target)
+  local template = templates and templates.pullRequestTemplates[1]
+  if template and not utils.is_blank(template.body) then
+    body = template.body
   end
 
-  -- title
-  title = vim.fn.input {
-    prompt = "Enter title: ",
-    default = title,
-    highlight = function(input)
-      return { { 0, #input, "String" } }
-    end,
-  }
-
-  -- The name of the branch you want your changes pulled into. This should be an existing branch on the current repository.
-  -- You cannot update the base branch on a pull request to point to another repository.
-  -- get repo default branch
-  local default_branch = opts.info.defaultBranchRef.name
-  local base_ref_name = vim.fn.input {
-    prompt = "Enter BASE branch: ",
-    default = default_branch,
-    completion = "customlist,v:lua.require'octo.utils'.complete_branches",
-    highlight = function(input)
-      return { { 0, #input, "String" } }
-    end,
-  }
-  -- The name of the branch where your changes are implemented. For cross-repository pull requests in the same network,
-  -- namespace head_ref_name with a user like this: username:branch.
-  local head_ref_name = vim.fn.input {
-    prompt = "Enter HEAD branch: ",
-    default = opts.remote_branch,
-    completion = "customlist,v:lua.require'octo.utils'.complete_branches",
-    highlight = function(input)
-      return { { 0, #input, "String" } }
-    end,
-  }
-  if opts.info.isFork and opts.candidates[repo_idx] == opts.info.parent.nameWithOwner then
-    head_ref_name = vim.g.octo_viewer .. ":" .. head_ref_name
+  local pushed = utils.remote_branch_exists(opts.repo, opts.local_branch)
+  if pushed then
+    local range = string.format("refs/remotes/%s/%s..refs/heads/%s", remote, opts.local_branch, opts.local_branch)
+    local ahead = tonumber(vim.fn.system { "git", "rev-list", "--count", range })
+    if vim.v.shell_error == 0 and ahead and ahead > 0 then
+      utils.info(
+        string.format(
+          "%d commit(s) on '%s' are not pushed, the pull request will not have them",
+          ahead,
+          opts.local_branch
+        )
+      )
+    end
   end
-  vim.fn.inputrestore()
 
-  local repo_id = utils.get_repo_id(opts.candidates[repo_idx])
-  local choice = vim.fn.confirm("Create PR?", "&Yes\n&No\n&Cancel", 2)
-  if choice == 1 then
-    gh.api.graphql {
-      query = mutations.create_pr,
-      F = {
-        input = {
-          repositoryId = repo_id,
-          baseRefName = base_ref_name,
-          headRefName = head_ref_name,
-          title = title and title or "",
-          body = body and body or "",
-          draft = opts.is_draft,
-        },
+  ---@param cb fun(values: string[])
+  local function branches(cb)
+    cb(utils.get_remote_tracking_branches())
+  end
+
+  require("octo.draft").open {
+    repo = opts.target,
+    kind = "pull",
+    label = "pull request",
+    fields = {
+      { name = "title", value = title },
+      { name = "base", value = vim.tbl_get(info, "defaultBranchRef", "name"), values = branches },
+      { name = "head", value = opts.local_branch, values = branches },
+      {
+        name = "status",
+        value = opts.is_draft and "draft" or "ready",
+        values = function(cb)
+          cb { "draft", "ready" }
+        end,
       },
-      jq = ".data.createPullRequest.pullRequest",
-      opts = {
-        cb = gh.create_callback {
-          success = function(output)
-            local pr = vim.json.decode(output)
-            utils.info(string.format("#%d - `%s` created successfully", pr.number, pr.title))
-            require("octo").create_buffer("pull", pr, opts.repo, true, nil)
-          end,
-        },
-      },
-    }
-  end
+    },
+    body = body,
+    before = not pushed and string.format("push '%s' to %s", opts.local_branch, remote) or nil,
+    create = function(values, text, done)
+      for _, name in ipairs { "title", "base", "head" } do
+        if utils.is_blank(values[name]) then
+          return done(string.format("the %s is empty", name))
+        end
+      end
+      local status = values.status:lower()
+      if status ~= "draft" and status ~= "ready" then
+        return done "the status is neither draft nor ready"
+      end
+      local repo_id = utils.get_repo_id(opts.target)
+      if not repo_id then
+        return done("cannot find " .. opts.target)
+      end
+
+      local function create()
+        local head = values.head
+        if opts.target ~= opts.repo and not head:find(":", 1, true) then
+          head = utils.split_repo(opts.repo) .. ":" .. head
+        end
+        gh.api.graphql {
+          query = mutations.create_pr,
+          jq = ".data.createPullRequest.pullRequest",
+          F = {
+            input = {
+              repositoryId = repo_id,
+              baseRefName = values.base,
+              headRefName = head,
+              title = values.title,
+              body = text,
+              draft = status == "draft",
+            },
+          },
+          opts = { cb = on_created("pull", "pull request", opts.target, done) },
+        }
+      end
+
+      -- `user:branch` is a branch of somebody else
+      if values.head:find(":", 1, true) or utils.remote_branch_exists(opts.repo, values.head) then
+        return create()
+      end
+      -- Push only what the draft announced, not under a mistyped name
+      if pushed then
+        return done(string.format("there is no branch '%s' in %s", values.head, opts.repo))
+      end
+      utils.info(string.format("Pushing '%s' to %s ...", opts.local_branch, remote))
+      vim.system(
+        { "git", "push", remote, string.format("refs/heads/%s:refs/heads/%s", opts.local_branch, values.head) },
+        { cwd = cwd, text = true, env = { GIT_TERMINAL_PROMPT = "0" } },
+        vim.schedule_wrap(function(result) ---@param result vim.SystemCompleted
+          if result.code ~= 0 then
+            return done("the push failed\n" .. vim.trim(result.stderr or ""))
+          end
+          create()
+        end)
+      )
+    end,
+  }
 end
 
 --- @class PRReadyOpts

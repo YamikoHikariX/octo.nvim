@@ -237,7 +237,8 @@ See |octo-command-examples| for examples.
   edit [number] {repo}  Edits issue/PR with the given number in the current or
                         specified repo.
   reopen                Reopen the current PR.
-  create                Creates a new PR for the current branch
+  create [draft]        Opens a draft of a new PR for the current branch, see
+                        |octo-drafts|. With `draft` it starts as a draft PR.
   close                 Close the current PR.
   checkout              Checkout the PR.
   commits               List all PR commits.
@@ -546,6 +547,26 @@ list, which 'omnifunc' (|i_CTRL-X_CTRL-O|) completes with the labels of the repo
 
 If the issue cannot be created, e.g. because the title is empty or a label does
 not exist, the draft stays open with your text. Fix it and `:w` again.
+
+`:Octo pr create` opens the same kind of buffer for a pull request from the
+current branch: >
+
+  Title        Fix the crash
+  Base         main
+  Head         fix-crash
+  Status       draft
+  Description  ────────────────────
+  The description of the pull request
+<
+The title and the description come from the last commit, the description from the
+pull request template if the repo has one. `base` and `head` complete branch
+names, `status` is `draft` or `ready`. In a fork you first pick the repo to create
+the pull request in.
+
+If the branch is not on GitHub yet, a line above the description says so, and
+`:w` pushes it before it creates the pull request. Nothing is pushed before that.
+A branch that is there is not pushed again: a message tells how many commits are
+missing.
 
 Issue forms (YAML files in `.github/ISSUE_TEMPLATE`) are offered next to the
 Markdown templates. Each field of the form is a heading to write the answer

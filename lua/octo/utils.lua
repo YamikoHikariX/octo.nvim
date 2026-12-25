@@ -1043,15 +1043,13 @@ function M.remote_branch_exists(repo, branch)
     jq = ".data.repository.ref.name",
     opts = { mode = "sync" },
   }
-  return not M.is_blank(output) and vim.trim(output) == branch
+  return output ~= nil and vim.trim(output) == branch
 end
 
----`customlist` completion for `vim.fn.input()`: remote-tracking branch names
----without their remote prefix, most recently committed first. Matches any part
----of the name, ignoring case. Local refs only (no network): `git fetch` to refresh.
----@param arglead string
+---Names of the branches on the remotes, most recently committed first. Reads local
+---refs only (no network): `git fetch` to refresh.
 ---@return string[]
-function M.complete_branches(arglead)
+function M.get_remote_tracking_branches()
   local refs = vim.fn.systemlist {
     "git",
     "for-each-ref",
@@ -1062,12 +1060,11 @@ function M.complete_branches(arglead)
   if vim.v.shell_error ~= 0 then
     return {}
   end
-  local needle = arglead:lower()
-  local seen, branches = {}, {}
+  local seen, branches = {}, {} ---@type table<string, boolean>, string[]
   for _, branch in ipairs(refs) do
-    if branch ~= "HEAD" and not seen[branch] and branch:lower():find(needle, 1, true) then
+    if branch ~= "HEAD" and not seen[branch] then
       seen[branch] = true
-      table.insert(branches, branch)
+      branches[#branches + 1] = branch
     end
   end
   return branches
