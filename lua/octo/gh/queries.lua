@@ -540,10 +540,13 @@ query($owner: String!, $name: String!) {
   ---@field name string
   ---@field title string
   ---@field labels? { nodes: { name: string }[] }
+  ---@field form? octo.IssueForm set if the template is an issue form
 
   ---@class octo.queries.RepositoryTemplates.data.repository
   ---@field issueTemplates octo.IssueTemplate[]
   ---@field pullRequestTemplates { body: string, filename: string }[]
+  ---@field isPrivate boolean
+  ---@field issueTemplateFiles? { entries: { name: string, object?: { text?: string } }[] }
 
   -- https://docs.github.com/en/free-pro-team@latest/graphql/reference/objects#repository
   -- https://docs.github.com/en/graphql/reference/objects#issuetemplate
@@ -553,6 +556,17 @@ query($owner: String!, $name: String!) {
   repository(owner: $owner, name: $name) {
     issueTemplates { body about name title labels(first: 100) { nodes { name } } }
     pullRequestTemplates { body filename }
+    isPrivate
+    issueTemplateFiles: object(expression: "HEAD:.github/ISSUE_TEMPLATE") {
+      ... on Tree {
+        entries {
+          name
+          object {
+            ... on Blob { text }
+          }
+        }
+      }
+    }
   }
 }
 ]]

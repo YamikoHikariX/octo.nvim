@@ -1820,6 +1820,7 @@ end
 ---@field title? string
 ---@field body? string
 ---@field labels? string[]
+---@field form? octo.IssueForm the form the body comes from
 
 ---Write a new issue in a buffer, `:w` creates it
 ---@param opts octo.IssueDraftOpts
@@ -1835,9 +1836,17 @@ function M.draft_issue(opts)
       { name = "labels", value = table.concat(opts.labels or {}, ", ") },
     },
     body = opts.body,
+    notes = opts.form and opts.form.notes,
     create = function(values, body, done)
       if utils.is_blank(values.title) then
         return done "the title is empty"
+      end
+      if opts.form then
+        local finished, form_err = require("octo.issue_forms").finish(opts.form, body)
+        if not finished then
+          return done(form_err)
+        end
+        body = finished
       end
       local names = vim.split(values.labels or "", "%s*,%s*", { trimempty = true })
       local label_ids, err = get_label_ids(repo, names)
@@ -1938,6 +1947,7 @@ function M.create_issue(repo)
         labels = vim.tbl_map(function(label)
           return label.name
         end, vim.tbl_get(selected, "labels", "nodes") or {}),
+        form = selected.form,
       }
     end)
   else

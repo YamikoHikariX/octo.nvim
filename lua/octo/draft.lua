@@ -25,6 +25,13 @@ local namespace = vim.api.nvim_create_namespace "octo_draft"
 ---@field name string
 ---@field value? string
 
+---Hint about a line of the body. It is shown next to the text, never part of it
+---@class octo.DraftNote
+---@field line integer line of the body
+---@field above? string[]
+---@field side? string
+---@field below? string[]
+
 ---@class octo.DraftCreated
 ---@field message string shown once the object exists
 ---@field open fun() shows the created object in the current window
@@ -37,6 +44,7 @@ local namespace = vim.api.nvim_create_namespace "octo_draft"
 ---@field label string how the object is called in messages (e.g. "issue")
 ---@field fields octo.DraftField[] header fields, in the order they are shown
 ---@field body? string
+---@field notes? octo.DraftNote[]
 ---@field create fun(values: table<string, string>, body: string, done: octo.DraftDone) creates the object, then calls `done` once
 
 ---@class octo.Draft : octo.DraftOpts
@@ -90,6 +98,49 @@ function M.parse(lines, fields)
   return nil, "The header is not closed with " .. HEADER_MARK
 end
 
+---Virtual lines do not wrap by themselves
+---@param lines string[]
+---@return [string, string][][] virt_lines
+local function wrap_note(lines)
+  local width = math.max(math.min(vim.api.nvim_win_get_width(0) - 4, 90), 20)
+  local wrapped = {} ---@type [string, string][][]
+  for _, line in ipairs(lines) do
+    local indent = line:match "^%s*" --[[@as string]]
+    local current = indent ---@type string
+    for word in line:gmatch "%S+" do
+      ---@type string
+      local longer = vim.trim(current) == "" and current .. word or current .. " " .. word
+      if vim.trim(current) ~= "" and vim.fn.strdisplaywidth(longer) > width then
+        wrapped[#wrapped + 1] = { { current, "Comment" } }
+        longer = indent .. word
+      end
+      current = longer
+    end
+    wrapped[#wrapped + 1] = { { current, "Comment" } }
+  end
+  return wrapped
+end
+
+---@param draft octo.Draft
+---@param offset integer number of lines above the body
+local function render_notes(draft, offset)
+  for _, note in ipairs(draft.notes or {}) do
+    local row = offset + note.line - 1
+    if note.above and #note.above > 0 then
+      vim.api.nvim_buf_set_extmark(draft.bufnr, namespace, row, 0, {
+        virt_lines = wrap_note(note.above),
+        virt_lines_above = true,
+      })
+    end
+    if note.side or (note.below and #note.below > 0) then
+      vim.api.nvim_buf_set_extmark(draft.bufnr, namespace, row, 0, {
+        virt_text = note.side and { { note.side, "Comment" } } or nil,
+        virt_lines = note.below and #note.below > 0 and wrap_note(note.below) or nil,
+      })
+    end
+  end
+end
+
 ---Fill the buffer with the initial content, dropping any edits
 ---@param draft octo.Draft
 local function render(draft)
@@ -101,6 +152,7 @@ local function render(draft)
     lines[#lines + 1] = field.name .. ": " .. value
   end
   vim.list_extend(lines, { HEADER_MARK, "" })
+  local offset = #lines
   vim.list_extend(lines, vim.split((draft.body or ""):gsub("\r\n", "\n"), "\n"))
 
   vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, lines)
@@ -110,6 +162,7 @@ local function render(draft)
       { string.format("  New %s in %s  (:w creates it, :q! discards it)", draft.label, draft.repo), "Comment" },
     },
   })
+  render_notes(draft, offset)
   vim.bo[bufnr].modified = false
 end
 

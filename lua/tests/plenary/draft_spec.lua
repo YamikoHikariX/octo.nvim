@@ -113,6 +113,24 @@ describe("draft:", function()
       eq(nil, draft.get(bufnr))
     end)
 
+    it("shows the notes of an issue form without sending them", function()
+      local template = assert(
+        require("octo.issue_forms").parse "name: a\nbody:\n  - type: input\n    attributes:\n      label: Ref\n      description: A link\n"
+      )
+      commands.draft_issue { repo = "owner/repo", title = "A title", body = template.body, form = template.form }
+      local notes = {}
+      for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(0, -1, 0, -1, { details = true })) do
+        for _, line in ipairs(mark[4].virt_lines or {}) do
+          notes[#notes + 1] = { row = mark[2], text = line[1][1] }
+        end
+      end
+      eq({ { row = 5, text = "A link" } }, notes)
+      eq("### Ref", lines()[6])
+      vim.cmd "write"
+      flush()
+      eq("### Ref\n\n_No response_", created[1].body)
+    end)
+
     it("is not created without a title", function()
       commands.draft_issue { repo = "owner/repo", body = "The body" }
       vim.cmd "write"
