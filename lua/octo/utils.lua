@@ -278,6 +278,11 @@ function M.parse_remote_url(url, aliases)
     repo = chunks[#chunks]
   end
 
+  -- not an address, e.g. the push URL of a remote that must not be pushed to
+  if M.is_blank(host) then
+    return
+  end
+
   for alias, rhost in pairs(aliases) do
     alias = alias:gsub("%-", "%%-")
     ---@type string
