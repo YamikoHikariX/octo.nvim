@@ -570,8 +570,9 @@ the pull request in.
 
 If the branch is not on GitHub yet, a line above the description says so, and
 `:w` pushes it before it creates the pull request. Nothing is pushed before that.
-A branch that is there is not pushed again: a message tells how many commits are
-missing.
+The same goes for new commits on a branch that is there, also when you make them
+while the draft is open. It never force pushes, and a branch without any commits
+of its own is not pushed.
 
 Issue forms (YAML files in `.github/ISSUE_TEMPLATE`) are offered next to the
 Markdown templates. Each field of the form is a heading to write the answer
