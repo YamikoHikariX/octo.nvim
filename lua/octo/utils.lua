@@ -1040,7 +1040,15 @@ function M.get_repo_templates(repo)
     return
   end
   ---@type octo.queries.RepositoryTemplates.data.repository
-  local templates = vim.json.decode(output)
+  local templates = vim.json.decode(output, { luanil = { object = true } })
+
+  -- GitHub's API only lists the Markdown templates
+  local files = templates.issueTemplateFiles and templates.issueTemplateFiles.entries or {}
+  local forms, errors = require("octo.issue_forms").from_files(files, not templates.isPrivate)
+  vim.list_extend(templates.issueTemplates, forms)
+  for _, err in ipairs(errors) do
+    M.error("Cannot read issue form " .. err)
+  end
 
   -- add an option to not use a template
   table.insert(templates.issueTemplates, {

@@ -548,6 +548,13 @@ comma separated list. Everything below them is the description.
 If the issue cannot be created, e.g. because the title is empty or a label does
 not exist, the draft stays open with your text. Fix it and `:w` again.
 
+Issue forms (YAML files in `.github/ISSUE_TEMPLATE`) are offered next to the
+Markdown templates. Each field of the form is a heading to write the answer
+under. The descriptions, placeholders and options are shown as hints, they are
+not part of the text. As on github.com, fields left empty are posted as
+"_No response_" and required fields are only enforced in public repos. The
+assignees, type and projects a form sets are not applied.
+
 
 PR REVIEW                                       *octo-pr-review*
 
