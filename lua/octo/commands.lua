@@ -1832,7 +1832,10 @@ function M.create_issue(repo)
   end
 
   local templates = utils.get_repo_templates(repo)
-  if not utils.is_blank(templates) and #templates.issueTemplates > 0 then
+  if not templates then
+    return
+  end
+  if #templates.issueTemplates > 0 then
     require("octo.picker").issue_templates(templates.issueTemplates, function(selected)
       M.save_issue {
         repo = repo,
@@ -1930,6 +1933,9 @@ function M.create_pr(is_draft)
 
   -- get repo info
   local info = utils.get_repo_info(repo)
+  if not info then
+    return
+  end
 
   -- repo candidates = self + parent (in case of fork)
   local repo_candidates_entries = { "Select target repo", "1. " .. repo }
