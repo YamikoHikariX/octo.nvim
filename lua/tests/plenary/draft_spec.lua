@@ -88,14 +88,53 @@ describe("draft:", function()
     return result
   end
 
+  ---The first lines of the window as they are drawn
+  ---@param count integer
+  local function screen(count)
+    vim.cmd "redraw!"
+    local rows = {}
+    for row = 1, count do
+      local cells = {}
+      for col = 1, 59 do
+        cells[col] = vim.fn.screenstring(vim.fn.win_screenpos(0)[1] + row - 1, col)
+      end
+      rows[row] = vim.trim(table.concat(cells))
+    end
+    return rows
+  end
+
   describe("fields", function()
     before_each(function()
       commands.draft_issue { repo = "owner/repo", title = "A title", labels = { "bug" }, body = "The body" }
     end)
 
+    it("look like those of an issue that exists", function()
+      vim.o.columns, vim.o.lines = 60, 16
+      vim.api.nvim_buf_set_lines(0, 2, -1, false, { "one", "two" })
+      vim.api.nvim_exec_autocmds("TextChanged", { buffer = 0 })
+      local shown = screen(8)
+      assert(shown[1]:find "^%[  A title .*Pending")
+      eq({
+        "",
+        "Repo:  owner/repo",
+        "[  Labels: bug",
+        ":w creates this issue, :bd! discards it",
+        "",
+        "┌╴ one",
+        "└╴ two",
+      }, vim.list_slice(shown, 2))
+
+      vim.cmd "silent %delete _"
+      vim.api.nvim_exec_autocmds("TextChanged", { buffer = 0 })
+      shown = screen(7)
+      assert(shown[1]:find "^%[  +No title .*Pending")
+      assert(shown[4]:find "^%[  Labels: +None yet$")
+      assert(shown[7]:find "^%[  +No description provided")
+    end)
+
     it("are named next to the text", function()
       eq({ "A title", "bug", "The body" }, lines())
-      eq({ "Title", "Labels" }, names())
+      eq({ [2] = "Labels:" }, names())
     end)
 
     for name, case in pairs {
@@ -110,14 +149,14 @@ describe("draft:", function()
       it("survive " .. name, function()
         type_keys(case[1])
         eq(case[2], lines())
-        eq({ "Title", "Labels" }, names())
+        eq({ [2] = "Labels:" }, names())
         type_keys "u"
         eq({ "A title", "bug", "The body" }, lines())
-        eq({ "Title", "Labels" }, names())
+        eq({ [2] = "Labels:" }, names())
         eq(false, vim.bo.modified)
         type_keys "<C-r>"
         eq(case[2], lines())
-        eq({ "Title", "Labels" }, names())
+        eq({ [2] = "Labels:" }, names())
       end)
     end
 
@@ -126,11 +165,11 @@ describe("draft:", function()
       eq({ "The body", "bug", "The body" }, lines())
       type_keys "3Gyy2GVp"
       eq({ "The body", "The body", "The body" }, lines())
-      eq({ "Title", "Labels" }, names())
+      eq({ [2] = "Labels:" }, names())
       vim.api.nvim_buf_set_lines(0, 1, 2, false, { "To Do" })
       type_keys "gg0iMy <Esc>"
       eq({ "My The body", "To Do", "The body" }, lines())
-      eq({ "Title", "Labels" }, names())
+      eq({ [2] = "Labels:" }, names())
       vim.cmd "%s/body/text/"
       type_keys "ggguu"
       vim.cmd "write"
@@ -142,9 +181,9 @@ describe("draft:", function()
 
     it("can be written on several lines", function()
       type_keys "ggomore<Esc>"
-      eq({ "Title", nil, "Labels" }, names())
+      eq({ [3] = "Labels:" }, names())
       type_keys "ggOfirst<Esc>"
-      eq({ "Title", nil, nil, "Labels" }, names())
+      eq({ [4] = "Labels:" }, names())
       vim.cmd "write"
       flush()
       eq("first A title more", created[1].title)
@@ -164,10 +203,10 @@ describe("draft:", function()
       type_keys "u"
       type_keys "u"
       eq({ "A title", "bug", "The body" }, lines())
-      eq({ "Title", "Labels" }, names())
+      eq({ [2] = "Labels:" }, names())
       type_keys "<C-r>"
       type_keys "<C-r>"
-      eq({ "Title", "Labels" }, names())
+      eq({ [2] = "Labels:" }, names())
     end)
 
     it("do not let undo go back to an empty buffer", function()
@@ -265,6 +304,28 @@ describe("draft:", function()
       vim.cmd "write"
       flush()
       eq("### Ref\n\n_No response_", created[1].body)
+    end)
+
+    it("draws the notes of an issue form as a part of the description", function()
+      vim.o.columns, vim.o.lines = 60, 20
+      commands.draft_issue {
+        repo = "owner/repo",
+        title = "A title",
+        body = "### One\n\n### Two\n",
+        form = { notes = { { line = 1, above = { "Intro" }, below = { "a", "b" } }, { line = 3, below = { "c" } } } },
+      }
+      eq({
+        ":w creates this issue, :bd! discards it",
+        "",
+        "Intro",
+        "┌╴ ### One",
+        "│  a",
+        "│  b",
+        "│",
+        "│  ### Two",
+        "│  c",
+        "└╴",
+      }, vim.list_slice(screen(14), 5))
     end)
 
     it("is not created without a title", function()

@@ -2104,8 +2104,8 @@ function M.draft_pr(opts)
     label = "pull request",
     fields = {
       { name = "title", value = title },
-      { name = "base", value = vim.tbl_get(info, "defaultBranchRef", "name"), values = branches },
-      { name = "head", value = opts.local_branch, values = branches },
+      { name = "head", label = "From", value = opts.local_branch, values = branches },
+      { name = "base", label = "Into", value = vim.tbl_get(info, "defaultBranchRef", "name"), values = branches },
       {
         name = "status",
         value = opts.is_draft and "draft" or "ready",
@@ -2117,10 +2117,12 @@ function M.draft_pr(opts)
     body = body,
     before = not pushed and string.format("push '%s' to %s", opts.local_branch, remote) or nil,
     create = function(values, text, done)
-      for _, name in ipairs { "title", "base", "head" } do
-        if utils.is_blank(values[name]) then
-          return done(string.format("the %s is empty", name))
-        end
+      if utils.is_blank(values.title) then
+        return done "the title is empty"
+      elseif utils.is_blank(values.head) then
+        return done "the branch to merge from is empty"
+      elseif utils.is_blank(values.base) then
+        return done "the branch to merge into is empty"
       end
       local status = values.status:lower()
       if status ~= "draft" and status ~= "ready" then

@@ -529,16 +529,19 @@ configuration in Lua. Open with `:Octo repo view pwntester/octo.nvim`
 DRAFTS                                          *octo-drafts*
 
 `:Octo issue create` opens a buffer to write the new issue in. If the repo has
-issue templates you pick one first, and the draft starts from it: >
+issue templates you pick one first, and the draft starts from it. It looks like
+an issue that exists, with "Pending" for its state: >
 
-  Title        Something is broken
-  Labels       bug, ui
-  Description  ────────────────────
+  Something is broken  Pending
+
+  Repo:  owner/repo
+  Labels: bug, ui
+
   The description of the issue
 <
-The names on the left are not part of the text. A field cannot be removed: if
-its line is deleted, an empty one takes its place. `labels` is a comma separated
-list, which 'omnifunc' (|i_CTRL-X_CTRL-O|) completes with the labels of the repo.
+The first line is the title. Names like `Labels:` are not part of the text. A
+field cannot be removed: if its line is deleted, an empty one takes its place.
+`Labels` is a comma separated list, which 'omnifunc' (|i_CTRL-X_CTRL-O|) completes with the labels of the repo.
 
   :w    creates the issue and shows it in place of the draft
   :wq   creates the issue and closes the window
@@ -551,16 +554,18 @@ not exist, the draft stays open with your text. Fix it and `:w` again.
 `:Octo pr create` opens the same kind of buffer for a pull request from the
 current branch: >
 
-  Title        Fix the crash
-  Base         main
-  Head         fix-crash
-  Status       draft
-  Description  ────────────────────
+  Fix the crash  Pending
+
+  Repo:  owner/repo
+  From: fix-crash
+  Into: main
+  Status: draft
+
   The description of the pull request
 <
 The title and the description come from the last commit, the description from the
-pull request template if the repo has one. `base` and `head` complete branch
-names, `status` is `draft` or `ready`. In a fork you first pick the repo to create
+pull request template if the repo has one. `From` and `Into` complete branch
+names, `Status` is `draft` or `ready`. In a fork you first pick the repo to create
 the pull request in.
 
 If the branch is not on GitHub yet, a line above the description says so, and

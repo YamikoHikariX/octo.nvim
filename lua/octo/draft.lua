@@ -1,17 +1,23 @@
 ---Drafts: write something new in a buffer, `:w` creates it on GitHub.
 ---
----The buffer starts with one line per field, followed by the description. The
----field names are virtual text, so the buffer only holds what the user writes:
+---It looks like the buffer of an issue or PR that exists, with "Pending" for its
+---state. The first field is the title, the others take one line each, followed by
+---the description. Everything that is not the user's is virtual text:
 ---
----    Title        Something is broken
----    Labels       bug, ui
----    Description  ─────────────────────
----    The text starts here
+---    Something is broken  Pending
+---
+---    Repo: owner/repo
+---    Labels: bug, ui
+---
+---    The description starts here
 ---
 ---This module only knows about the buffer. What the fields mean, and how to
 ---create the object, is up to the caller (see `octo.DraftOpts`).
 
+local bubbles = require "octo.ui.bubbles"
 local config = require "octo.config"
+local constants = require "octo.constants"
+local signs = require "octo.ui.signs"
 local utils = require "octo.utils"
 
 local M = {}
@@ -21,6 +27,7 @@ local field_namespace = vim.api.nvim_create_namespace "octo_draft_fields"
 
 ---@class octo.DraftField
 ---@field name string
+---@field label? string how the name is shown, defaults to the name
 ---@field value? string
 ---@field values? fun(cb: fun(values: string[])) gets what to complete the field with
 ---@field list? boolean the field is a comma separated list
@@ -43,7 +50,7 @@ local field_namespace = vim.api.nvim_create_namespace "octo_draft_fields"
 ---@field repo string full repository name (e.g. "owner/repo")
 ---@field kind string kind of object, as used in octo:// buffer names (e.g. "issue")
 ---@field label string how the object is called in messages (e.g. "issue")
----@field fields octo.DraftField[] header fields, in the order they are shown
+---@field fields octo.DraftField[] the title, then the details in the order they are shown
 ---@field body? string
 ---@field before? string what else `:w` does, before it creates the object
 ---@field notes? octo.DraftNote[]
@@ -68,25 +75,32 @@ function M.get(bufnr)
 end
 
 ---The name of a field as it is shown
----@param name string
+---@param field octo.DraftField
 ---@return string
-local function title_case(name)
-  return name:sub(1, 1):upper() .. name:sub(2)
+local function get_label(field)
+  return field.label or field.name:sub(1, 1):upper() .. field.name:sub(2)
 end
 
----Show the name of every field, and where the description starts
+---Draw what is not text: the state, the names of the fields and the hints
 ---@param draft octo.Draft
 ---@param rows integer[] line of every field, 0-based, -1 for a field without one
 local function place_fields(draft, rows)
   local bufnr = draft.bufnr
   vim.api.nvim_buf_clear_namespace(bufnr, field_namespace, 0, -1)
 
-  local body_name = "Description"
-  local width = #body_name
-  for _, field in ipairs(draft.fields) do
-    width = math.max(width, #field.name)
+  ---@param row integer
+  ---@param opts vim.api.keyset.set_extmark
+  ---@return integer
+  local function mark(row, opts)
+    return vim.api.nvim_buf_set_extmark(bufnr, field_namespace, row, 0, opts)
   end
-  width = width + 2
+
+  ---@param from integer
+  ---@param to integer
+  ---@return boolean
+  local function is_blank(from, to)
+    return vim.trim(table.concat(vim.api.nvim_buf_get_lines(bufnr, from, to, false))) == ""
+  end
 
   draft.marks = {}
   local last = -1
@@ -96,35 +110,71 @@ local function place_fields(draft, rows)
       last = row
       -- One mark follows the line, and tells when it was deleted. It moves along when
       -- text is typed in front of it, so the name is a mark of its own that does not.
-      draft.marks[i] = vim.api.nvim_buf_set_extmark(bufnr, field_namespace, row, 0, {
+      draft.marks[i] = mark(row, {
         end_row = row + 1,
         end_col = 0,
         strict = false,
         invalidate = true,
+        hl_group = i == 1 and "OctoIssueTitle" or "OctoDetailsValue",
       })
-      -- Lines above the first field belong to it
-      vim.api.nvim_buf_set_extmark(bufnr, field_namespace, i == 1 and 0 or row, 0, {
-        virt_text = { { ("%-" .. width .. "s"):format(title_case(draft.fields[i].name)), "Comment" } },
-        virt_text_pos = "inline",
-        right_gravity = false,
-      })
+      if i > 1 then
+        mark(row, {
+          virt_text = { { get_label(draft.fields[i]) .. ": ", "OctoDetailsLabel" } },
+          virt_text_pos = "inline",
+          right_gravity = false,
+        })
+        if is_blank(row, row + 1) then
+          mark(row, { virt_text = { { "None yet", "OctoMissingDetails" } } })
+        end
+      end
     end
   end
 
+  -- Lines above the first detail belong to the title
+  if rows[1] ~= -1 then
+    local state = bubbles.make_bubble("Pending", "OctoStatePendingBubble")
+    if is_blank(0, rows[1] + 1) then
+      table.insert(state, 1, { "No title ", "OctoEmpty" })
+    end
+    mark(0, { virt_text = state })
+  end
+  if rows[2] and rows[2] ~= -1 then
+    mark(rows[2], {
+      virt_lines = {
+        { { "" } },
+        { { "Repo: ", "OctoDetailsLabel" }, { " " .. draft.repo, "OctoDetailsValue" } },
+      },
+      virt_lines_above = true,
+    })
+  end
   if last ~= -1 then
     local virt_lines = {
-      {
-        { ("%-" .. width .. "s"):format(body_name) .. ("─"):rep(20), "Comment" },
-        { string.format(" New %s in %s, :w creates it, :bd! discards it", draft.label, draft.repo), "Comment" },
-      },
+      { { string.format(":w creates this %s, :bd! discards it", draft.label), "OctoMissingDetails" } },
+      { { "" } },
     }
     if draft.before then
-      table.insert(virt_lines, 1, { { (" "):rep(width) .. ":w will first " .. draft.before, "WarningMsg" } })
+      table.insert(virt_lines, 1, { { ":w will first " .. draft.before, "WarningMsg" } })
     end
-    vim.api.nvim_buf_set_extmark(bufnr, field_namespace, last, 0, { virt_lines = virt_lines })
+    mark(last, { virt_lines = virt_lines })
   end
+
   draft.rows = rows
   draft.line_count = vim.api.nvim_buf_line_count(bufnr)
+
+  local body = last + 1
+  if body < draft.line_count and is_blank(body, -1) then
+    mark(body, { virt_text = { { constants.NO_BODY_MSG, "OctoEmpty" } } })
+  end
+
+  -- Nothing here is on GitHub, so all of it is marked as edited
+  signs.unplace(bufnr)
+  if not vim.tbl_contains(rows, -1) then
+    signs.place_signs(bufnr, 0, rows[1], true)
+    if rows[2] then
+      signs.place_signs(bufnr, rows[1] + 1, last, true)
+    end
+    signs.place_signs(bufnr, body, math.max(body, draft.line_count - 1), true)
+  end
 end
 
 ---Where the fields are now
@@ -381,6 +431,7 @@ function M.open(opts)
         end
         -- The text is gone, so leave nothing to go back to
         drafts[bufnr] = nil
+        signs.unplace(bufnr)
         if vim.api.nvim_buf_is_valid(bufnr) then
           vim.api.nvim_buf_delete(bufnr, { force = true })
         end
@@ -392,6 +443,7 @@ function M.open(opts)
   vim.bo[bufnr].buftype = "acwrite"
   vim.bo[bufnr].filetype = "octo"
   vim.bo[bufnr].omnifunc = "v:lua.octo_omnifunc"
+  require("octo.model.octo-buffer").set_window_options()
   vim.api.nvim_win_set_cursor(0, { 1, #vim.api.nvim_buf_get_lines(bufnr, 0, 1, false)[1] })
   return bufnr
 end
