@@ -22,7 +22,8 @@ local field_namespace = vim.api.nvim_create_namespace "octo_draft_fields"
 ---@class octo.DraftField
 ---@field name string
 ---@field value? string
----@field values? fun(cb: fun(values: string[])) for a comma separated list: gets what to complete it with
+---@field values? fun(cb: fun(values: string[])) gets what to complete the field with
+---@field list? boolean the field is a comma separated list
 ---@field known? string[] what `values` gave
 
 ---Hint about a line of the body. It is shown next to the text, never part of it
@@ -44,6 +45,7 @@ local field_namespace = vim.api.nvim_create_namespace "octo_draft_fields"
 ---@field label string how the object is called in messages (e.g. "issue")
 ---@field fields octo.DraftField[] header fields, in the order they are shown
 ---@field body? string
+---@field before? string what else `:w` does, before it creates the object
 ---@field notes? octo.DraftNote[]
 ---@field create fun(values: table<string, string>, body: string, done: octo.DraftDone) creates the object, then calls `done` once
 
@@ -110,14 +112,16 @@ local function place_fields(draft, rows)
   end
 
   if last ~= -1 then
-    vim.api.nvim_buf_set_extmark(bufnr, field_namespace, last, 0, {
-      virt_lines = {
-        {
-          { ("%-" .. width .. "s"):format(body_name) .. ("─"):rep(20), "Comment" },
-          { string.format(" New %s in %s, :w creates it, :bd! discards it", draft.label, draft.repo), "Comment" },
-        },
+    local virt_lines = {
+      {
+        { ("%-" .. width .. "s"):format(body_name) .. ("─"):rep(20), "Comment" },
+        { string.format(" New %s in %s, :w creates it, :bd! discards it", draft.label, draft.repo), "Comment" },
       },
-    })
+    }
+    if draft.before then
+      table.insert(virt_lines, 1, { { (" "):rep(width) .. ":w will first " .. draft.before, "WarningMsg" } })
+    end
+    vim.api.nvim_buf_set_extmark(bufnr, field_namespace, last, 0, { virt_lines = virt_lines })
   end
   draft.rows = rows
   draft.line_count = vim.api.nvim_buf_line_count(bufnr)
@@ -229,7 +233,7 @@ local function read(draft)
     local parts = vim.tbl_filter(function(line) ---@param line string
       return line ~= ""
     end, vim.tbl_map(vim.trim, vim.list_slice(lines, first, last)))
-    values[field.name] = table.concat(parts, field.values and ", " or " ")
+    values[field.name] = table.concat(parts, field.list and ", " or " ")
   end
 
   local body = table.concat(lines, "\n", draft.rows[#draft.rows] + 2)
@@ -392,7 +396,7 @@ function M.open(opts)
   return bufnr
 end
 
----Complete a comma separated field, for |complete-functions|
+---Complete the value of a field, for |complete-functions|
 ---@param draft octo.Draft
 ---@param findstart integer
 ---@param base string
@@ -406,11 +410,12 @@ function M.complete(draft, findstart, base)
   local line = vim.api.nvim_get_current_line()
   if findstart == 1 then
     local before = line:sub(1, cursor[2])
-    return #before - #before:match("[^,]*$"):gsub("^%s+", "")
+    local value = field.list and before:match "[^,]*$" or before
+    return #before - #value:gsub("^%s+", "")
   end
 
   local used = {} ---@type table<string, boolean>
-  for value in vim.gsplit(line, ",") do
+  for value in vim.gsplit(field.list and line or "", ",") do
     used[vim.trim(value):lower()] = true
   end
   local matches = {} ---@type { word: string }[]

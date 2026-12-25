@@ -1038,7 +1038,31 @@ function M.remote_branch_exists(repo, branch)
     jq = ".data.repository.ref.name",
     opts = { mode = "sync" },
   }
-  return not M.is_blank(output) and vim.trim(output) == branch
+  return output ~= nil and vim.trim(output) == branch
+end
+
+---Names of the branches on the remotes, most recently committed first. Reads local
+---refs only (no network): `git fetch` to refresh.
+---@return string[]
+function M.get_remote_tracking_branches()
+  local refs = vim.fn.systemlist {
+    "git",
+    "for-each-ref",
+    "--sort=-committerdate",
+    "--format=%(refname:lstrip=3)",
+    "refs/remotes",
+  }
+  if vim.v.shell_error ~= 0 then
+    return {}
+  end
+  local seen, branches = {}, {} ---@type table<string, boolean>, string[]
+  for _, branch in ipairs(refs) do
+    if branch ~= "HEAD" and not seen[branch] then
+      seen[branch] = true
+      branches[#branches + 1] = branch
+    end
+  end
+  return branches
 end
 
 ---Gets repo's templates
