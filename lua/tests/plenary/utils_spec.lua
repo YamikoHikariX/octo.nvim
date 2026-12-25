@@ -119,6 +119,11 @@ describe("Utils parse_remote_url(): ", function()
     }
     eq(expected, this.parse_remote_url(url, ssh_aliases))
   end)
+
+  it("ignores a remote that is not an address", function()
+    eq(nil, (this.parse_remote_url("NO_PUSH", { ["github-work"] = "github.com" })))
+    eq(nil, (this.parse_remote_url("NO_PUSH", {})))
+  end)
 end)
 describe("get_pages", function()
   it("handles empty single page", function()
